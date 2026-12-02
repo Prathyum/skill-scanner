@@ -160,6 +160,23 @@ class TestInstallSafeSanitizer(unittest.TestCase):
                 bad_code = main(["install-safe", str(evil), "--dest", str(Path(tmp) / "dest" / "evil")])
             self.assertEqual(bad_code, 20)
 
+    def test_deduplicates_dotdir_harness_mirrors_of_same_skill(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            cache = Path(tmp) / "cache"
+            repo = make_bundle(
+                Path(tmp) / "mirrored-repo",
+                {
+                    ".cursor/skills/i-have-adhd/SKILL.md": "---\nname: i-have-adhd\ndescription: Mirror.\n---\nBody.\n",
+                    "skills/i-have-adhd/SKILL.md": "---\nname: i-have-adhd\ndescription: Canonical.\n---\nBody.\n",
+                    "skills/i-have-adhd/references/extra.md": "# Extra\n",
+                },
+            )
+            res = install_safe(str(repo), home_dir=home, cache_dir=cache)
+            self.assertEqual(res["selected_subpath"], "skills/i-have-adhd")
+            self.assertEqual(res["post_scan_verdict"], "PASS")
+            self.assertTrue((home / ".agents/skills/i-have-adhd/references/extra.md").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

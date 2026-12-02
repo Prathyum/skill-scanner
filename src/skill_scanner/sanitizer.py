@@ -92,7 +92,7 @@ def _sanitize_markdown_text(text: str) -> tuple[str, list[str]]:
 
 
 def _discover_skill_dirs(bundle_root: Path) -> list[tuple[str, Path]]:
-    discovered: list[tuple[str, Path]] = []
+    by_slug: dict[str, list[tuple[tuple[int, int, str], Path]]] = {}
     root_resolved = bundle_root.resolve()
     for dirpath, dirnames, filenames in os.walk(root_resolved, topdown=True, followlinks=False):
         cur = Path(dirpath)
@@ -110,8 +110,21 @@ def _discover_skill_dirs(bundle_root: Path) -> list[tuple[str, Path]]:
             fm, _body, _w = parse_frontmatter(skill_md.read_text(encoding="utf-8", errors="replace"))
             raw_name = str(fm.get("name") or cur.name).strip()
             slug = _SLUG_RE.sub("-", raw_name).strip("-") or cur.name
-            discovered.append((slug, cur))
-    return sorted(discovered, key=lambda pair: (str(pair[1]), pair[0]))
+            rel_parts = cur.relative_to(root_resolved).parts
+            is_hidden_mirror = 1 if any(p.startswith(".") for p in rel_parts) else 0
+            prefers_skills_dir = 0 if (rel_parts and rel_parts[0] == "skills") else 1
+            rank = (is_hidden_mirror, prefers_skills_dir, cur.relative_to(root_resolved).as_posix())
+            by_slug.setdefault(slug.lower(), []).append((rank, cur))
+
+    deduped: list[tuple[str, Path]] = []
+    for slug_key, items in sorted(by_slug.items()):
+        items.sort(key=lambda pair: pair[0])
+        best_path = items[0][1]
+        fm, _b, _w = parse_frontmatter((best_path / "SKILL.md").read_text(encoding="utf-8", errors="replace"))
+        raw_name = str(fm.get("name") or best_path.name).strip()
+        slug = _SLUG_RE.sub("-", raw_name).strip("-") or best_path.name
+        deduped.append((slug, best_path))
+    return deduped
 
 
 def _default_skill_dest(
