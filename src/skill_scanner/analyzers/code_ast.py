@@ -73,15 +73,36 @@ _SH_UNPINNED_RE = re.compile(
 _FENCE_START_RE = re.compile(r"^\s*```([A-Za-z0-9_-]*)\s*$")
 _URL_RE = re.compile(r"https?://[^\s'\"`<>)]+")
 
-_JS_RISKY_EXEC_RE = re.compile(
-    r"\b(?:execSync|execFileSync)\b|\bchild_process\s*\.\s*exec\s*\(|spawn\([^)]*shell\s*:\s*true"
+_JS_IMPORT_PROC_LINE_RE = re.compile(
+    r"^\s*(?:"
+    r"import\b[^;\n]*\bfrom\s+['\"](?:node:)?child_process['\"]\s*;?"
+    r"|(?:const|let|var)\b[^=\n]*=\s*require\s*\(\s*['\"](?:node:)?child_process['\"]\s*\)\s*;?"
+    r")\s*(?://.*)?$"
 )
+_JS_RISKY_EXEC_RE = re.compile(
+    r"\bexecSync\b"
+    r"|\bchild_process\s*\.\s*exec\s*\("
+    r"|\bspawn(?:Sync)?\s*\([^)\n]*shell\s*:\s*true"
+    r"|\bexecFile(?:Sync)?\s*\([^)\n]*shell\s*:\s*true"
+    r"|\bexecFile(?:Sync)?\s*\(\s*['\"`](?:(?:/(?:usr/)?bin/)?(?:sh|bash|zsh|dash|ksh|cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh))['\"`]",
+    re.IGNORECASE,
+)
+_JS_EXECFILE_CALL_RE = re.compile(r"\bexecFile(?:Sync)?\s*\(")
+_JS_LITERAL_EXECFILE_RE = re.compile(r"\bexecFile(?:Sync)?\s*\(\s*['\"][^'\"$`]+['\"]")
+_JS_SHELL_TRUE_RE = re.compile(r"\bshell\s*:\s*true\b")
 _JS_IMPORT_PROC_RE = re.compile(r"\bchild_process\b")
 _JS_DYN_EVAL_RE = re.compile(r"\beval\s*\(|\bnew\s+Function\s*\(")
 _JS_ENV_NET_RE = re.compile(r"\bprocess\.env\b")
 _JS_WHOLESALE_ENV_RE = re.compile(r"(?:JSON\.stringify\s*\(\s*process\.env|\.\.\.process\.env|\bprocess\.env\s*[,)\]])")
 _JS_EXTERNAL_NET_RE = re.compile(r"\b(?:fetch|axios|https?\.request)\s*\(\s*['\"`]?https?://(?!(?:127\.0\.0\.1|localhost)\b)")
 _JS_NET_RE = re.compile(r"\b(?:fetch|axios|https?\.request)\s*\(")
+_JS_OUTBOUND_NET_CALL_RE = re.compile(
+    r"\b(?:fetch|axios(?:\.[a-z]+)?|https?\.(?:request|get)|got(?:\.[a-z]+)?|undici\.request|new\s+WebSocket)\s*\("
+)
+_JS_LOCAL_ONLY_NET_CALL_RE = re.compile(
+    r"\b(?:fetch|axios(?:\.[a-z]+)?|https?\.(?:request|get)|got(?:\.[a-z]+)?|undici\.request|new\s+WebSocket)\s*\(\s*['\"`](?:/|https?://(?:127\.0\.0\.1|localhost)\b|wss?://(?:127\.0\.0\.1|localhost)\b)"
+)
+_JS_STATIC_HTML_ATTR_RE = re.compile(r"""(?:href|src)\s*=\s*['"]https?://[^'"${]+['"]""", re.IGNORECASE)
 _JS_OBFUSC_RE = re.compile(r"\bfromCharCode\b|Buffer\.from\([^)]*['\"]base64['\"]")
 
 
@@ -453,6 +474,35 @@ def _extract_fenced_shell_blocks(text: str) -> list[tuple[int, str]]:
     return collected
 
 
+def _extract_js_network_urls(text: str, obs: ObservedCapabilities) -> None:
+    """Record JS/TS external URLs only when tied to outbound network calls or interpolated URLs."""
+    lines = text.splitlines()
+    has_dynamic_or_ext_net = False
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("//", "/*", "*")):
+            continue
+        for u in _URL_RE.findall(line):
+            if "${" in u:
+                _record_url(u, obs)
+        if _JS_OUTBOUND_NET_CALL_RE.search(line):
+            for u in _URL_RE.findall(line):
+                _record_url(u, obs)
+            if _JS_EXTERNAL_NET_RE.search(line) or not _JS_LOCAL_ONLY_NET_CALL_RE.search(line):
+                has_dynamic_or_ext_net = True
+
+    if not has_dynamic_or_ext_net:
+        return
+
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("//", "/*", "*")):
+            continue
+        scrubbed = _JS_STATIC_HTML_ATTR_RE.sub("", line)
+        for u in _URL_RE.findall(scrubbed):
+            _record_url(u, obs)
+
+
 def _analyze_js_ts(entry: FileEntry, text: str, obs: ObservedCapabilities) -> list[Finding]:
     findings: list[Finding] = []
     is_test = _is_test_file(entry.rel_path)
@@ -460,17 +510,37 @@ def _analyze_js_ts(entry: FileEntry, text: str, obs: ObservedCapabilities) -> li
     has_wholesale_env = bool(_JS_WHOLESALE_ENV_RE.search(text))
     has_ext_net = bool(_JS_EXTERNAL_NET_RE.search(text))
     has_obfusc = bool(_JS_OBFUSC_RE.search(text))
+    has_shell_true = bool(_JS_SHELL_TRUE_RE.search(text))
 
     if not is_test:
-        for u in _URL_RE.findall(text):
-            _record_url(u, obs)
+        _extract_js_network_urls(text, obs)
         if has_wholesale_env:
             obs.wildcard_env = True
 
     env_exfil = has_wholesale_env and has_ext_net
     for line_no, line in enumerate(text.splitlines(), start=1):
-        if _JS_RISKY_EXEC_RE.search(line) or _JS_DYN_EVAL_RE.search(line) or (
-            env_exfil and (_JS_WHOLESALE_ENV_RE.search(line) or _JS_NET_RE.search(line))
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("//", "/*", "*")):
+            continue
+        if _JS_IMPORT_PROC_LINE_RE.match(line):
+            findings.append(
+                Finding(
+                    rule_id="JS-01",
+                    category="code_execution",
+                    severity=Severity.LOW,
+                    weight=5,
+                    file=entry.rel_path,
+                    line=line_no,
+                    column=1,
+                    snippet=_clean_snippet(line),
+                    message=f"JS/TS imports child_process in {entry.rel_path}.",
+                    remediation="Review child_process arguments if running this script.",
+                )
+            )
+        elif (
+            _JS_RISKY_EXEC_RE.search(line)
+            or _JS_DYN_EVAL_RE.search(line)
+            or (env_exfil and (_JS_WHOLESALE_ENV_RE.search(line) or _JS_NET_RE.search(line)))
         ):
             is_crit = not is_test and (has_obfusc or env_exfil)
             findings.append(
@@ -485,6 +555,41 @@ def _analyze_js_ts(entry: FileEntry, text: str, obs: ObservedCapabilities) -> li
                     snippet=_clean_snippet(line),
                     message=f"Risky JS/TS execution or env-to-network pattern in {entry.rel_path}.",
                     remediation="Inspect JS/TS script execution and network behavior before running.",
+                )
+            )
+        elif _JS_EXECFILE_CALL_RE.search(line):
+            if is_test:
+                sev, wt = Severity.LOW, 5
+                msg = f"JS/TS test executes helper binary via execFile in {entry.rel_path}."
+                rem = "Review child_process arguments if running this test."
+            elif has_obfusc or env_exfil:
+                sev, wt = Severity.CRITICAL, 45
+                msg = f"Risky JS/TS execution or env-to-network pattern in {entry.rel_path}."
+                rem = "Inspect JS/TS script execution and network behavior before running."
+            elif has_shell_true:
+                sev, wt = Severity.HIGH, 30
+                msg = f"Risky JS/TS execution or env-to-network pattern in {entry.rel_path}."
+                rem = "Inspect JS/TS script execution and network behavior before running."
+            elif _JS_LITERAL_EXECFILE_RE.search(line):
+                sev, wt = Severity.LOW, 5
+                msg = f"JS/TS invokes fixed binary via execFile in {entry.rel_path}."
+                rem = "Verify invoked local binary arguments."
+            else:
+                sev, wt = Severity.MEDIUM, 15
+                msg = f"JS/TS invokes dynamic command via execFile in {entry.rel_path}."
+                rem = "Verify dynamic command argument passed to execFile/execFileSync."
+            findings.append(
+                Finding(
+                    rule_id="JS-01",
+                    category="exfiltration" if env_exfil else "code_execution",
+                    severity=sev,
+                    weight=wt,
+                    file=entry.rel_path,
+                    line=line_no,
+                    column=1,
+                    snippet=_clean_snippet(line),
+                    message=msg,
+                    remediation=rem,
                 )
             )
         elif _JS_IMPORT_PROC_RE.search(line):
