@@ -196,7 +196,7 @@ def install_safe(
         kept_files: list[str] = []
 
         # Record repo-level files outside the isolated skill folder as stripped
-        selected_rel_prefix = selected_dir.relative_to(staged.root_path).as_posix()
+        selected_rel_prefix = selected_dir.resolve().relative_to(staged.root_path.resolve()).as_posix()
         if selected_rel_prefix != ".":
             for sf in staged.files:
                 if not (
@@ -217,7 +217,7 @@ def install_safe(
                 findings_by_file.setdefault(finding.file, []).append(finding)
 
             with tempfile.TemporaryDirectory(prefix="skill-safe-") as clean_tmp:
-                clean_root = Path(clean_tmp)
+                clean_root = Path(clean_tmp).resolve()
                 max_sev = Severity.MEDIUM if allow_warn else Severity.LOW
 
                 for entry in inv.files:

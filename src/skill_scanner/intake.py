@@ -770,7 +770,7 @@ def stage_target(
         lower_name = local_path.name.lower()
         if lower_name.endswith(".zip") or lower_name.endswith(".tar.gz") or lower_name.endswith(".tgz"):
             tmp_dir = tempfile.TemporaryDirectory(prefix="skill-scan-")
-            tmp_root = Path(tmp_dir.name)
+            tmp_root = Path(tmp_dir.name).resolve()
             try:
                 raw_bytes = local_path.read_bytes()
                 if len(raw_bytes) > max_download_bytes:
@@ -814,7 +814,7 @@ def stage_target(
 
         # Single local file (e.g. SKILL.md)
         tmp_dir = tempfile.TemporaryDirectory(prefix="skill-scan-")
-        tmp_root = Path(tmp_dir.name)
+        tmp_root = Path(tmp_dir.name).resolve()
         try:
             dest = tmp_root / local_path.name
             if local_path.is_symlink():
@@ -891,7 +891,7 @@ def _stage_remote(
 ) -> StagedBundle:
     validate_remote_url(url, resolver=resolver)
     tmp_dir = tempfile.TemporaryDirectory(prefix="skill-scan-")
-    tmp_root = Path(tmp_dir.name)
+    tmp_root = Path(tmp_dir.name).resolve()
     try:
         gh = parse_github_url(url)
         if gh is not None and gh.kind in {"repo", "tree"}:

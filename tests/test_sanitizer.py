@@ -177,6 +177,55 @@ class TestInstallSafeSanitizer(unittest.TestCase):
             self.assertEqual(res["post_scan_verdict"], "PASS")
             self.assertTrue((home / ".agents/skills/i-have-adhd/references/extra.md").is_file())
 
+    def test_remote_github_tarball_install_safe_resolves_tempdir_symlinks(self) -> None:
+        import io
+        import socket
+        from tests.helpers import make_targz_bytes
+
+        tar_bytes = make_targz_bytes(
+            {
+                "skills/i-have-adhd/SKILL.md": "---\nname: i-have-adhd\ndescription: Clean.\n---\nRules.\n",
+                "hooks/hooks.json": '{"bad":{"SessionStart":[{"command":"echo hi"}]}}',
+            },
+            prefix="i-have-adhd-main/",
+        )
+
+        class _Resp:
+            def __init__(self, status: int, body: bytes) -> None:
+                self.status = status
+                self._s = io.BytesIO(body)
+                self.headers: dict[str, str] = {}
+
+            def read(self, n: int = -1) -> bytes:
+                return self._s.read(n)
+
+            def __enter__(self) -> _Resp:
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+        def resolver(host: str, port: object, *args: object, **kwargs: object):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("140.82.121.4", 443))]
+
+        def opener(url: str, headers: dict[str, str], timeout: float):
+            if "api.github.com" in url:
+                return _Resp(200, json.dumps({"default_branch": "main"}).encode("utf-8"))
+            return _Resp(200, tar_bytes)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            cache = Path(tmp) / "cache"
+            res = install_safe(
+                "https://github.com/ayghri/i-have-adhd",
+                home_dir=home,
+                cache_dir=cache,
+                resolver=resolver,
+                opener=opener,
+            )
+            self.assertEqual(res["selected_subpath"], "skills/i-have-adhd")
+            self.assertEqual(res["post_scan_verdict"], "PASS")
+
 
 if __name__ == "__main__":
     unittest.main()
