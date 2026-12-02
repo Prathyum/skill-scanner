@@ -254,6 +254,8 @@ To prevent repetitive benign mentions from artificially inflating a `WARN` to `B
    - Explicit opt-in helper installing adapters into standard locations (`~/.agents/skills/skill-scanner`, `~/.gemini/config/plugins/skill-scanner`, `~/.claude/skills/skill-scanner`), refusing to overwrite modified files unless `--force` is given.
    - For `antigravity-plugin` and Claude Code hooks, copies hook JSON with the resolved absolute `<repo>/.venv/bin/skill-scan` path stamped in so hook checks run in `< 50ms` with zero global installs; for `antigravity-skill` / `claude-skill`, supports symlink or copy.
    - Self-trust only (Option B): automatically generates a `PASS` scan receipt and trust entry in `~/.config/skill-scan/policy.json` for `skill-scanner` itself, leaving all pre-existing third-party plugins and skills un-trusted until scanned or allowlisted.
+6. `skill-scan install-safe <target> [--skill <name>] [--harness antigravity|claude|codex] [--dest <path>] [--allow-warn] [--dry-run] [--force]`
+   - Quarantines and scans `<target>`, isolates the target skill folder, strips repo/plugin hooks (`hooks.json`, `hooks/`), MCP configs, always-on rules (`AGENTS.md`/`GEMINI.md`/`CLAUDE.md`/`rules/`), risky sidecar scripts, Unicode smuggling (`INJ-01`), and directive HTML comments (`INJ-02`), refuses fail-closed (exit `20`) if `SKILL.md` itself is malicious, re-scans the cleaned bundle to verify `PASS` (`0`), installs to `~/.agents/skills/<name>` or `~/.claude/skills/<name>`, and writes a verified SHA-256 receipt.
 
 ### Portable Wrapper Skill (`adapters/skill/skill-scanner/SKILL.md`)
 Follows the standard Agent Skills `SKILL.md` spec so Antigravity, Codex CLI, Claude Code, and OpenCode discover it natively:

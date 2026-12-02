@@ -42,6 +42,15 @@ def _build_parser() -> argparse.ArgumentParser:
     inst_p.add_argument("--dry-run", action="store_true", help="Preview installation paths without modifying disk.")
     inst_p.add_argument("--force", action="store_true", help="Overwrite existing destination files.")
 
+    safe_p = sub.add_parser("install-safe", help="Quarantine-scan, strip unsafe files/hooks, re-verify, and install only clean skill files.")
+    safe_p.add_argument("target", help="Local path, .zip/.tar.gz, GitHub URL, or HTTPS URL.")
+    safe_p.add_argument("--skill", dest="skill_name", help="Specific skill name/folder when repo bundles multiple skills.")
+    safe_p.add_argument("--harness", choices=["antigravity", "claude", "codex"], default="antigravity")
+    safe_p.add_argument("--dest", help="Optional custom destination directory.")
+    safe_p.add_argument("--allow-warn", action="store_true", help="Permit WARN verdict after sanitization (default requires PASS).")
+    safe_p.add_argument("--dry-run", action="store_true", help="Preview kept/stripped files without installing.")
+    safe_p.add_argument("--force", action="store_true", help="Overwrite existing destination directory.")
+
     return parser
 
 
@@ -160,6 +169,31 @@ def _run_install_adapter(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_install_safe(args: argparse.Namespace) -> int:
+    from .intake import IntakeError
+    from .sanitizer import SanitizeError, UnsafeSkillError, install_safe
+
+    try:
+        result = install_safe(
+            args.target,
+            skill_name=args.skill_name,
+            harness=args.harness,
+            dest=Path(args.dest) if args.dest else None,
+            allow_warn=args.allow_warn,
+            dry_run=args.dry_run,
+            force=args.force,
+        )
+    except UnsafeSkillError as exc:
+        print(f"skill-scan install-safe BLOCKED: {exc}", file=sys.stderr)
+        return 20
+    except (IntakeError, SanitizeError, OSError, ValueError) as exc:
+        print(f"skill-scan install-safe error: {exc}", file=sys.stderr)
+        return 2
+
+    print(json.dumps(result, indent=2))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     try:
@@ -177,6 +211,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_hook_check(args)
     if args.command == "install-adapter":
         return _run_install_adapter(args)
+    if args.command == "install-safe":
+        return _run_install_safe(args)
     return 2
 
 

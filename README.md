@@ -29,6 +29,10 @@ uv run skill-scan scan ./bundle --format sarif --out results.sarif
 # Verify or approve SHA-256 receipts
 uv run skill-scan verify-receipt /path/to/external-skill
 uv run skill-scan approve /path/to/external-skill
+
+# Extract and install ONLY verified clean skill files (strips hooks/rules/risky scripts)
+uv run skill-scan install-safe https://github.com/owner/repo --harness antigravity --dry-run
+uv run skill-scan install-safe https://github.com/owner/repo --harness antigravity
 ```
 
 ## Installing Cross-Harness Adapters (Opt-In)

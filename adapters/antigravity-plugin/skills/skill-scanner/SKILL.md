@@ -25,7 +25,7 @@ If `skill-scan` is not on your `PATH`, invoke the scanner binary or `uv` environ
 ```
 
 2. Inspect the exit code and structured report (`verdict`, `score`, `findings`, `capability_diff`, and `review_brief`):
-   - **Exit `20` (`BLOCK`):** Stop immediately and refuse to load, install, or execute the skill. Present the critical findings clearly. Only a human operator in an interactive terminal may override a `BLOCK` receipt with `--force-unsafe`.
+   - **Exit `20` (`BLOCK`):** Stop immediately and refuse to load, install, or execute the skill. Present the critical findings clearly. If only repo-level hooks, rules, or unrequested sidecar scripts triggered the block while the core `SKILL.md` is clean, you may preview `skill-scan install-safe "<target>" --dry-run` and ask the user whether to install only the sanitized skill folder.
    - **Exit `10` (`WARN`):** Pause execution and summarize the findings plus Declared vs. Actual Capability Diff for the user. Ask for explicit confirmation before running `skill-scan approve "<target>"` and proceeding.
    - **Exit `0` (`PASS`):** Review `review_brief` briefly to confirm the prose instructions align with the user's request, then proceed.
    - **Exit `2` (`ERROR`):** Report the intake failure (invalid scheme, SSRF block, unreachable host, or archive cap) and do not proceed.
