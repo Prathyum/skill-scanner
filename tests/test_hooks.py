@@ -208,6 +208,24 @@ class TestPrecisionHooks(unittest.TestCase):
             )
             self.assertEqual(res_ask["hookSpecificOutput"]["permissionDecision"], "ask")
 
+    def test_long_inline_code_token_does_not_raise_errno_63(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            long_inline = "a" * 400
+            res = evaluate_hook(
+                {
+                    "toolCall": {
+                        "name": "run_command",
+                        "args": {"CommandLine": f"node -e \"{long_inline}\""},
+                    },
+                    "cwd": tmp,
+                },
+                harness="antigravity",
+                cache_dir=Path(tmp) / "cache",
+                policy_path=Path(tmp) / "policy.json",
+                home_dir=Path(tmp),
+            )
+            self.assertEqual(res["decision"], "allow")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -279,12 +279,16 @@ def evaluate_hook(
 
         # Check if command references an existing local skill/plugin bundle path
         for tok in tokens:
-            if tok.startswith("-"):
+            if not tok or tok.startswith("-") or len(tok) > 512 or "\n" in tok or "\x00" in tok:
                 continue
-            cand = Path(tok).expanduser()
-            if not cand.is_absolute() and cwd is not None:
-                cand = cwd / cand
-            if cand.exists() and not _is_trusted(cand, policy):
+            try:
+                cand = Path(tok).expanduser()
+                if not cand.is_absolute() and cwd is not None:
+                    cand = cwd / cand
+                exists = cand.exists()
+            except (OSError, ValueError):
+                continue
+            if exists and not _is_trusted(cand, policy):
                 roots = _resolve_bundle_roots(cand, home, cwd)
                 if roots:
                     decision, reason = _check_roots_receipts(roots, cache_dir=cache_dir)
