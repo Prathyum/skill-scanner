@@ -1,0 +1,229 @@
+"""Content-hashed SHA-256 scan receipts and Option A human approval boundary."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import socket
+import sys
+import tempfile
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Callable
+
+from .intake import IntakeError, stage_target
+from .inventory import build_inventory
+from .models import Receipt, ScanReport
+
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+class ApprovalDeniedError(Exception):
+    """Raised when receipt approval is missing, blocked, or lacks TTY confirmation."""
+
+
+def default_cache_dir() -> Path:
+    override = os.environ.get("SKILL_SCAN_CACHE_DIR", "").strip()
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / ".cache" / "skill-scan" / "receipts"
+
+
+def _parse_iso_utc(raw: str) -> datetime:
+    dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _format_iso_utc(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _receipt_path(bundle_sha256: str, cache_dir: Path | None) -> Path:
+    base = cache_dir if cache_dir is not None else default_cache_dir()
+    return base / f"{bundle_sha256}.json"
+
+
+def _persist_receipt(receipt: Receipt, cache_dir: Path | None) -> Path:
+    path = _receipt_path(receipt.bundle_sha256, cache_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".receipt-", suffix=".json", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(receipt.to_dict(), fh, indent=2)
+            fh.write("\n")
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return path
+
+
+def write_receipt(
+    report: ScanReport,
+    *,
+    cache_dir: Path | None = None,
+    ttl_days: int = 7,
+    user_approved: bool = False,
+) -> Path:
+    """Persist a signed content-hashed receipt for a completed scan report."""
+    now = _parse_iso_utc(report.scanned_at)
+    expires = now + timedelta(days=ttl_days)
+    receipt = Receipt(
+        schema_version=1,
+        bundle_sha256=report.bundle_sha256,
+        scanned_at=_format_iso_utc(now),
+        expires_at=_format_iso_utc(expires),
+        scanner_version=report.scanner_version,
+        source=report.source,
+        verdict=str(report.verdict),
+        score=report.score,
+        user_approved=user_approved,
+        approved_at=_format_iso_utc(now) if user_approved else None,
+    )
+    return _persist_receipt(receipt, cache_dir)
+
+
+def load_receipt(bundle_sha256: str, *, cache_dir: Path | None = None) -> Receipt | None:
+    """Load an existing receipt by bundle SHA-256 if present and valid JSON."""
+    if not _SHA256_RE.match(bundle_sha256):
+        return None
+    path = _receipt_path(bundle_sha256, cache_dir)
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return None
+        return Receipt.from_dict(data)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def compute_path_bundle_sha256(path: Path) -> str:
+    """Recompute bundle SHA-256 on a local skill/plugin path without executing code."""
+    with stage_target(str(path)) as staged:
+        inv = build_inventory(staged)
+        return inv.bundle_sha256
+
+
+def verify_bundle_receipt(
+    path: Path,
+    *,
+    cache_dir: Path | None = None,
+    now: datetime | None = None,
+) -> tuple[str, int, Receipt | None]:
+    """Verify current directory hash against unexpired scan receipt."""
+    current_time = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    bundle_sha256 = compute_path_bundle_sha256(path)
+    receipt = load_receipt(bundle_sha256, cache_dir=cache_dir)
+    if receipt is None:
+        return "unverified", 10, None
+
+    try:
+        expires_at = _parse_iso_utc(receipt.expires_at)
+    except ValueError:
+        return "unverified", 10, None
+
+    if current_time > expires_at:
+        return "unverified", 10, receipt
+
+    if receipt.verdict == "BLOCK":
+        if receipt.user_approved:
+            return "verified", 0, receipt
+        return "blocked", 20, receipt
+
+    if receipt.verdict == "PASS":
+        return "verified", 0, receipt
+
+    if receipt.verdict == "WARN":
+        if receipt.user_approved:
+            return "verified", 0, receipt
+        return "unverified", 10, receipt
+
+    return "unverified", 10, receipt
+
+
+def approve_receipt(
+    target: str,
+    *,
+    force_unsafe: bool = False,
+    cache_dir: Path | None = None,
+    is_tty: Callable[[], bool] | None = None,
+    prompt_fn: Callable[[str], str] | None = None,
+) -> tuple[Receipt, int]:
+    """Approve a WARN receipt (non-TTY allowed) or BLOCK receipt (interactive TTY required)."""
+    cleaned = target.strip()
+    if _SHA256_RE.match(cleaned.lower()):
+        bundle_sha256 = cleaned.lower()
+    else:
+        path = Path(cleaned).expanduser()
+        if not path.exists():
+            raise ApprovalDeniedError(f"Target path does not exist: {target}")
+        try:
+            bundle_sha256 = compute_path_bundle_sha256(path)
+        except IntakeError as exc:
+            raise ApprovalDeniedError(f"Cannot hash target {target}: {exc}") from exc
+
+    receipt = load_receipt(bundle_sha256, cache_dir=cache_dir)
+    if receipt is None:
+        raise ApprovalDeniedError(f"No receipt found for {bundle_sha256}. Run 'skill-scan scan' first.")
+
+    if receipt.verdict == "PASS":
+        return receipt, 0
+
+    if receipt.verdict == "WARN":
+        updated = Receipt(
+            schema_version=receipt.schema_version,
+            bundle_sha256=receipt.bundle_sha256,
+            scanned_at=receipt.scanned_at,
+            expires_at=receipt.expires_at,
+            scanner_version=receipt.scanner_version,
+            source=receipt.source,
+            verdict=receipt.verdict,
+            score=receipt.score,
+            user_approved=True,
+            approved_at=_format_iso_utc(datetime.now(timezone.utc)),
+        )
+        _persist_receipt(updated, cache_dir)
+        return updated, 0
+
+    if receipt.verdict == "BLOCK":
+        if not force_unsafe:
+            raise ApprovalDeniedError(
+                "Refusing to approve a BLOCK receipt without --force-unsafe."
+            )
+        tty_fn = is_tty if is_tty is not None else sys.stdin.isatty
+        if not tty_fn():
+            raise ApprovalDeniedError(
+                "Refusing --force-unsafe outside an interactive human terminal (stdin is not a TTY)."
+            )
+        ask_fn = prompt_fn if prompt_fn is not None else input
+        reply = ask_fn(
+            f"Bundle {bundle_sha256[:12]} is marked BLOCK (score {receipt.score}/100). "
+            "Type OVERRIDE BLOCK to approve unsafe execution: "
+        ).strip()
+        if reply != "OVERRIDE BLOCK":
+            raise ApprovalDeniedError("Confirmation did not match 'OVERRIDE BLOCK'; approval denied.")
+
+        updated = Receipt(
+            schema_version=receipt.schema_version,
+            bundle_sha256=receipt.bundle_sha256,
+            scanned_at=receipt.scanned_at,
+            expires_at=receipt.expires_at,
+            scanner_version=receipt.scanner_version,
+            source=receipt.source,
+            verdict=receipt.verdict,
+            score=receipt.score,
+            user_approved=True,
+            approved_at=_format_iso_utc(datetime.now(timezone.utc)),
+        )
+        _persist_receipt(updated, cache_dir)
+        return updated, 0
+
+    raise ApprovalDeniedError(f"Cannot approve receipt with verdict '{receipt.verdict}'.")

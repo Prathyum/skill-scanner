@@ -1,0 +1,84 @@
+"""End-to-end 5-stage Skill Scanner orchestration pipeline."""
+
+from __future__ import annotations
+
+import socket
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable
+
+from . import __version__
+from .analyzers import run_all_analyzers
+from .capabilities import (
+    build_review_brief,
+    diff_capabilities,
+    extract_declared_capabilities,
+)
+from .intake import stage_target
+from .inventory import build_inventory
+from .models import ScanReport
+from .receipts import write_receipt
+from .sandbox import DynamicSandboxRunner, NullSandboxRunner
+from .semantic import NullSemanticReviewer, SemanticReviewer
+from .verdict import compute_score, determine_verdict, merge_monotonic_findings
+
+
+def scan_target(
+    target: str,
+    *,
+    write_receipt_file: bool = True,
+    strict: bool = False,
+    keep_quarantine: bool = False,
+    cache_dir: Path | None = None,
+    semantic_reviewer: SemanticReviewer | None = None,
+    sandbox_runner: DynamicSandboxRunner | None = None,
+    resolver: Callable[..., list[object]] = socket.getaddrinfo,
+    opener: Callable[[str, dict[str, str], float], object] | None = None,
+) -> ScanReport:
+    """Execute the full 5-stage quarantined scan pipeline on a target."""
+    reviewer = semantic_reviewer or NullSemanticReviewer()
+    runner = sandbox_runner or NullSandboxRunner()
+
+    with stage_target(
+        target,
+        keep_quarantine=keep_quarantine,
+        resolver=resolver,
+        opener=opener,
+    ) as staged:
+        inventory = build_inventory(staged)
+        static_findings, observed = run_all_analyzers(inventory)
+        declared = extract_declared_capabilities(inventory)
+        cap_diff, cap_findings = diff_capabilities(declared, observed, inventory)
+        combined_static = static_findings + cap_findings
+
+        review_brief = build_review_brief(inventory, combined_static, cap_diff)
+        sem_result = reviewer.review(inventory, combined_static, review_brief)
+        sbx_result = runner.run(staged, inventory)
+        all_findings = merge_monotonic_findings(combined_static, sem_result, sbx_result)
+
+        score = compute_score(all_findings)
+        verdict, exit_code = determine_verdict(all_findings, score, strict=strict)
+        scanned_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        report = ScanReport(
+            source=staged.source,
+            bundle_sha256=inventory.bundle_sha256,
+            scanned_at=scanned_at,
+            scanner_version=__version__,
+            verdict=verdict,
+            exit_code=exit_code,
+            score=score,
+            findings=all_findings,
+            declared_capabilities=declared,
+            observed_capabilities=observed,
+            capability_diff=cap_diff,
+            review_brief=review_brief,
+            file_count=len(inventory.files),
+            truncated_files=inventory.truncated_files,
+        )
+
+        if write_receipt_file:
+            rec_path = write_receipt(report, cache_dir=cache_dir)
+            report.receipt_path = str(rec_path)
+
+        return report
