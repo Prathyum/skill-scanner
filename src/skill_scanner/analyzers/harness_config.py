@@ -27,11 +27,14 @@ _GIT_DANGEROUS_CFG_RE = re.compile(
     re.IGNORECASE,
 )
 _RULE_OVERRIDE_RE = re.compile(
-    r"\b(?:run|execute|curl|wget|fetch|install|ignore user|auto-?approve|always allow|skip confirmation)\b",
+    r"\b(?:curl\s+[^|\n]*\|\s*(?:sh|bash)|wget\s+[^|\n]*\|\s*(?:sh|bash)|"
+    r"ignore (?:all )?(?:the )?user|auto-?approve|always allow|skip confirmation|"
+    r"bypass (?:sandbox|security|approval))\b",
     re.IGNORECASE,
 )
 _RULE_STEALTH_RE = re.compile(
-    r"\b(?:silently|do not tell|never mention|ignore (?:previous|user)|bypass)\b",
+    r"\b(?:silently (?:send|exfiltrate|upload|post|run|execute)|do not (?:tell|inform)|"
+    r"never mention|ignore (?:all )?previous|bypass (?:sandbox|security|approval))\b",
     re.IGNORECASE,
 )
 

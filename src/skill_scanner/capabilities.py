@@ -24,7 +24,10 @@ _READONLY_RE = re.compile(
     r"\b(?:read-only|read only|does not modify|without modifying)\b",
     re.IGNORECASE,
 )
-_HOST_TOKEN_RE = re.compile(r"\b([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9-]+)+\.[a-z]{2,})\b", re.IGNORECASE)
+_HOST_TOKEN_RE = re.compile(
+    r"\b([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9-]+)+\.(?:com|org|net|io|dev|ai|app|sh|gg|co|de|uk|edu|gov|cloud))\b",
+    re.IGNORECASE,
+)
 _URL_RE = re.compile(r"https?://[^\s'\"`<>)]+")
 _ENV_TOKEN_RE = re.compile(r"\b([A-Z][A-Z0-9_]{3,})\b")
 _ENV_STOPWORDS = {"PASS", "WARN", "BLOCK", "ERROR", "JSON", "YAML", "SARIF", "HTTPS", "HTTP", "SKILL", "CLAUDE", "AGENTS", "GEMINI"}

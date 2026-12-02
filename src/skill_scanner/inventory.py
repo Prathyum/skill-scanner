@@ -6,7 +6,7 @@ import hashlib
 from pathlib import Path
 
 from .frontmatter import parse_frontmatter
-from .intake import StagedBundle
+from .intake import BENIGN_MEDIA_EXTENSIONS, StagedBundle
 from .models import BundleInventory, FileEntry, Finding, Severity, SurfaceType
 
 _SCRIPT_EXTS = {
@@ -26,11 +26,13 @@ _PACKAGE_NAMES = {"package.json", "pyproject.toml", "requirements.txt"}
 _RULE_DOC_NAMES = {"AGENTS.md", "GEMINI.md", "CLAUDE.md"}
 
 
-def classify_surface(rel_path: str, is_binary: bool) -> SurfaceType:
+def classify_surface(rel_path: str, is_binary: bool, *, is_exec_finding: bool = False) -> SurfaceType:
     """Classify a bundle-relative POSIX path into a scanner surface type."""
-    if is_binary:
-        return SurfaceType.BINARY
     p = Path(rel_path)
+    if is_binary:
+        if p.suffix.lower() in BENIGN_MEDIA_EXTENSIONS and not is_exec_finding:
+            return SurfaceType.OTHER
+        return SurfaceType.BINARY
     name = p.name
     parts = p.parts
 
@@ -71,9 +73,10 @@ def compute_bundle_sha256(entries: list[FileEntry]) -> str:
 
 def build_inventory(staged: StagedBundle) -> BundleInventory:
     """Build complete BundleInventory from a quarantined StagedBundle."""
+    exec_files = {f.file for f in staged.intake_findings if f.rule_id == "INTAKE-02"}
     entries: list[FileEntry] = []
     for sf in sorted(staged.files, key=lambda item: item.rel_path):
-        surface = classify_surface(sf.rel_path, sf.is_binary)
+        surface = classify_surface(sf.rel_path, sf.is_binary, is_exec_finding=sf.rel_path in exec_files)
         entries.append(
             FileEntry(
                 rel_path=sf.rel_path,

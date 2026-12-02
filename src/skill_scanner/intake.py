@@ -26,6 +26,7 @@ from .models import Finding, Severity
 DEFAULT_MAX_DOWNLOAD_BYTES = 15 * 1024 * 1024
 DEFAULT_MAX_FILES = 500
 DEFAULT_MAX_FILE_BYTES = 2 * 1024 * 1024
+DEFAULT_MAX_MEDIA_FILE_BYTES = 25 * 1024 * 1024
 DEFAULT_MAX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024
 DEFAULT_MAX_RATIO = 100.0
 DEFAULT_MAX_REDIRECTS = 5
@@ -86,6 +87,30 @@ _SCRIPT_EXTENSIONS = {
 }
 _TEXT_DOC_EXTENSIONS = {".md", ".markdown", ".txt", ".json", ".yaml", ".yml", ".toml"}
 _BINARY_EXTENSIONS = {".exe", ".dll", ".so", ".dylib", ".bin", ".o", ".a"}
+BENIGN_MEDIA_EXTENSIONS = {
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".webp",
+    ".ico",
+    ".bmp",
+    ".svg",
+    ".mp3",
+    ".wav",
+    ".ogg",
+    ".m4a",
+    ".flac",
+    ".mp4",
+    ".webm",
+    ".mov",
+    ".ttf",
+    ".otf",
+    ".woff",
+    ".woff2",
+    ".eot",
+    ".pdf",
+}
 _EXECUTABLE_MAGICS = (
     b"\x7fELF",
     b"\xfe\xed\xfa\xce",
@@ -441,18 +466,23 @@ def _is_volatile_rel_path(rel_posix: str) -> bool:
     return False
 
 
-def _detect_binary_and_spoof(path: Path, rel_posix: str, header: bytes) -> tuple[bool, bool]:
+def _detect_binary_and_spoof(path: Path, rel_posix: str, header: bytes) -> tuple[bool, bool, bool]:
     ext = path.suffix.lower()
     is_magic_exec = header.startswith(_EXECUTABLE_MAGICS) or (
         header.startswith(b"MZ") and ext in _BINARY_EXTENSIONS
     )
+    is_shebang = header.lstrip().startswith(b"#!")
     has_nul = b"\x00" in header
-    is_binary = is_magic_exec or ext in _BINARY_EXTENSIONS or has_nul
+    is_media_ext = ext in BENIGN_MEDIA_EXTENSIONS
+    is_suspicious_exec = is_magic_exec or ext in _BINARY_EXTENSIONS or (has_nul and not is_media_ext)
+    is_binary = is_suspicious_exec or is_media_ext or has_nul
     is_spoof = False
     if ext in _TEXT_DOC_EXTENSIONS:
-        if is_magic_exec or has_nul or header.lstrip().startswith(b"#!"):
+        if is_magic_exec or has_nul or is_shebang:
             is_spoof = True
-    return is_binary, is_spoof
+    elif is_media_ext and (is_magic_exec or is_shebang):
+        is_spoof = True
+    return is_binary, is_suspicious_exec, is_spoof
 
 
 def _inspect_local_tree(
@@ -618,14 +648,17 @@ def _inspect_local_tree(
             except OSError:
                 continue
 
-            if size_bytes > max_file_bytes:
+            is_media = fpath.suffix.lower() in BENIGN_MEDIA_EXTENSIONS
+            per_file_cap = DEFAULT_MAX_MEDIA_FILE_BYTES if is_media else max_file_bytes
+            if size_bytes > per_file_cap:
                 truncated += 1
-                _emit_cap(f"File {rel_posix} exceeded {max_file_bytes} byte cap.")
+                _emit_cap(f"File {rel_posix} exceeded {per_file_cap} byte cap.")
                 continue
 
-            if total_bytes + size_bytes > max_uncompressed_bytes:
+            total_cap = max_uncompressed_bytes * 5 if is_media else max_uncompressed_bytes
+            if total_bytes + size_bytes > total_cap:
                 truncated += 1
-                _emit_cap(f"Bundle exceeded {max_uncompressed_bytes} byte total size cap.")
+                _emit_cap(f"Bundle exceeded {total_cap} byte total size cap.")
                 continue
 
             total_bytes += size_bytes
@@ -638,8 +671,8 @@ def _inspect_local_tree(
                     hasher.update(chunk)
                     chunk = fh.read(65536)
 
-            is_binary, is_spoof = _detect_binary_and_spoof(fpath, rel_posix, header)
-            if is_binary:
+            is_binary, is_suspicious_exec, is_spoof = _detect_binary_and_spoof(fpath, rel_posix, header)
+            if is_suspicious_exec:
                 findings.append(
                     Finding(
                         rule_id="INTAKE-02",

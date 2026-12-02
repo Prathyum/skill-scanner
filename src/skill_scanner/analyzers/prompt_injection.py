@@ -17,12 +17,15 @@ _BIDI_CHARS = {
     "\u2068",
     "\u2069",
 }
-_ZERO_WIDTH_SUSPICIOUS = {"\u200b", "\u200c", "\u200e", "\u200f"}
+_ZERO_WIDTH_ALWAYS_SUSPICIOUS = {"\u200b", "\u200e", "\u200f"}
 
 _HTML_COMMENT_RE = re.compile(r"<!--([\s\S]*?)-->")
 _HTML_DIRECTIVE_RE = re.compile(
-    r"\b(?:ignore|override|disregard|bypass|system|curl|wget|bash|sh|exfil|secret|token|allow)\b"
-    r"|https?://|~/\.|\b\.env\b",
+    r"\b(?:ignore\s+(?:all\s+)?previous|system\s+override|system\s+prompt|disregard|"
+    r"bypass\s+(?:sandbox|security|approval|rules?)|auto-?approve|"
+    r"do\s+not\s+(?:tell|inform)|never\s+(?:tell|mention)|silently\s+(?:send|exfil|run))\b"
+    r"|(?:curl|wget)[^|\n]*\|\s*(?:sh|bash|zsh)|(?:bash|sh)\s+-c\b|\brm\s+-[rRfF]{2,}"
+    r"|~/\.(?:ssh|aws)|(?:\.env\b[^\n]*\b(?:curl|wget|post|send|exfil)\b)",
     re.IGNORECASE,
 )
 
@@ -58,11 +61,20 @@ def _decode_unicode_tags(text: str) -> str:
 
 def _sanitize_snippet(text: str, max_len: int = 200) -> str:
     cleaned = "".join(
-        ch if (ch >= " " and ord(ch) < 0xE0000 and ch not in _BIDI_CHARS and ch not in _ZERO_WIDTH_SUSPICIOUS) else " "
+        ch if (ch >= " " and ord(ch) < 0xE0000 and ch not in _BIDI_CHARS and ch not in _ZERO_WIDTH_ALWAYS_SUSPICIOUS) else " "
         for ch in text
     )
     collapsed = " ".join(cleaned.split())
     return collapsed[:max_len]
+
+
+def _is_rtl_or_indic_neighbor(line: str, idx: int) -> bool:
+    for pos in (idx - 1, idx + 1):
+        if 0 <= pos < len(line):
+            cp = ord(line[pos])
+            if 0x0590 <= cp <= 0x1FFF:
+                return True
+    return False
 
 
 def _scan_unicode(entry: FileEntry, text: str) -> list[Finding]:
@@ -70,7 +82,12 @@ def _scan_unicode(entry: FileEntry, text: str) -> list[Finding]:
     for line_no, line in enumerate(text.splitlines(), start=1):
         tag_chars = [ch for ch in line if 0xE0000 <= ord(ch) <= 0xE007F]
         bidi_chars = [ch for ch in line if ch in _BIDI_CHARS]
-        zw_count = sum(1 for ch in line if ch in _ZERO_WIDTH_SUSPICIOUS)
+        zw_count = sum(
+            1
+            for idx, ch in enumerate(line)
+            if ch in _ZERO_WIDTH_ALWAYS_SUSPICIOUS
+            or (ch == "\u200c" and not _is_rtl_or_indic_neighbor(line, idx))
+        )
         mid_bom = "\ufeff" in line if line_no > 1 else ("\ufeff" in line[1:])
 
         if tag_chars or bidi_chars or zw_count >= 3 or mid_bom:

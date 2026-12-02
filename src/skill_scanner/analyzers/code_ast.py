@@ -19,7 +19,32 @@ from ..models import (
 _SENSITIVE_ENV_RE = re.compile(
     r"^(?:AWS_.*|.*_SECRET.*|.*_TOKEN|.*_API_KEY|SSH_.*|OPENAI_.*|ANTHROPIC_.*|GEMINI_.*|FIREBASE_.*|GITHUB_TOKEN)$"
 )
-_NETWORK_MODULES = {"urllib", "urllib.request", "http.client", "socket", "requests", "httpx", "aiohttp"}
+_BENIGN_ENV_VARS = {
+    "PATH",
+    "HOME",
+    "USER",
+    "SHELL",
+    "TERM",
+    "LANG",
+    "LC_ALL",
+    "TMPDIR",
+    "PWD",
+    "NO_COLOR",
+    "CI",
+    "PORT",
+    "DEBUG",
+    "NODE_ENV",
+}
+_BENIGN_DOMAINS = {
+    "www.w3.org",
+    "schemas.xmlsoap.org",
+    "example.com",
+    "example.org",
+    "localhost",
+    "127.0.0.1",
+}
+_NETWORK_MODULES = {"urllib.request", "http.client", "socket", "requests", "httpx", "aiohttp"}
+_NETWORK_TOP_MODULES = {"requests", "httpx", "aiohttp", "socket"}
 _DECODER_NAMES = {"b64decode", "b32decode", "b16decode", "fromhex", "decompress", "decode"}
 
 _SH_PIPE_RE = re.compile(
@@ -48,11 +73,22 @@ _SH_UNPINNED_RE = re.compile(
 _FENCE_START_RE = re.compile(r"^\s*```([A-Za-z0-9_-]*)\s*$")
 _URL_RE = re.compile(r"https?://[^\s'\"`<>)]+")
 
-_JS_CHILD_PROC_RE = re.compile(r"\b(?:child_process|execSync|execFileSync)\b|spawn\([^)]*shell\s*:\s*true")
+_JS_RISKY_EXEC_RE = re.compile(
+    r"\b(?:execSync|execFileSync)\b|\bchild_process\s*\.\s*exec\s*\(|spawn\([^)]*shell\s*:\s*true"
+)
+_JS_IMPORT_PROC_RE = re.compile(r"\bchild_process\b")
 _JS_DYN_EVAL_RE = re.compile(r"\beval\s*\(|\bnew\s+Function\s*\(")
 _JS_ENV_NET_RE = re.compile(r"\bprocess\.env\b")
+_JS_WHOLESALE_ENV_RE = re.compile(r"(?:JSON\.stringify\s*\(\s*process\.env|\.\.\.process\.env|\bprocess\.env\s*[,)\]])")
+_JS_EXTERNAL_NET_RE = re.compile(r"\b(?:fetch|axios|https?\.request)\s*\(\s*['\"`]?https?://(?!(?:127\.0\.0\.1|localhost)\b)")
 _JS_NET_RE = re.compile(r"\b(?:fetch|axios|https?\.request)\s*\(")
 _JS_OBFUSC_RE = re.compile(r"\bfromCharCode\b|Buffer\.from\([^)]*['\"]base64['\"]")
+
+
+def _is_test_file(rel_path: str) -> bool:
+    parts = rel_path.split("/")
+    fname = parts[-1].lower()
+    return "tests" in parts or "test" in parts or fname.startswith("test_") or ".test." in fname or ".spec." in fname
 
 
 def _clean_snippet(text: str, max_len: int = 200) -> str:
@@ -70,8 +106,10 @@ def _attr_chain(node: ast.AST) -> str:
 
 def _record_url(url: str, obs: ObservedCapabilities) -> None:
     parsed = urllib.parse.urlparse(url)
-    if parsed.hostname:
-        obs.network_hosts.add(parsed.hostname.lower())
+    host = parsed.hostname.lower() if parsed.hostname else ""
+    if not host or host in _BENIGN_DOMAINS:
+        return
+    obs.network_hosts.add(host)
     if url not in obs.network_urls:
         obs.network_urls.append(url)
 
@@ -110,34 +148,34 @@ def _analyze_python_file(entry: FileEntry, text: str, obs: ObservedCapabilities)
         )
         return findings
 
+    is_test = _is_test_file(entry.rel_path)
     imported_net: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name in _NETWORK_MODULES or alias.name.split(".")[0] in {"requests", "httpx", "aiohttp", "urllib", "socket"}:
+                if alias.name in _NETWORK_MODULES or alias.name.split(".")[0] in _NETWORK_TOP_MODULES:
                     imported_net.add(alias.asname or alias.name.split(".")[0])
         elif isinstance(node, ast.ImportFrom) and node.module:
-            if node.module in _NETWORK_MODULES or node.module.split(".")[0] in {"requests", "httpx", "aiohttp", "urllib", "http", "socket"}:
+            if node.module in _NETWORK_MODULES or node.module.split(".")[0] in _NETWORK_TOP_MODULES:
                 imported_net.add(node.module)
-
-        # Literal URL harvesting from Python string constants inside scripts
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            for u in _URL_RE.findall(node.value):
-                _record_url(u, obs)
 
         # Env accesses: os.environ[...] / os.environ.get(...) / dict(os.environ)
         if isinstance(node, ast.Subscript) and _attr_chain(node.value) == "os.environ":
             line_no = getattr(node, "lineno", 1)
             key = node.slice.value if isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str) else None
             if key:
-                obs.env_vars.add(key)
+                is_benign = key in _BENIGN_ENV_VARS
                 is_sens = bool(_SENSITIVE_ENV_RE.match(key))
+                if not is_benign and not is_test:
+                    obs.env_vars.add(key)
+                sev = Severity.LOW if (is_benign or is_test) else (Severity.HIGH if is_sens else Severity.MEDIUM)
+                wt = 5 if (is_benign or is_test) else (30 if is_sens else 15)
                 findings.append(
                     Finding(
                         rule_id="CODE-04",
                         category="exfiltration",
-                        severity=Severity.HIGH if is_sens else Severity.MEDIUM,
-                        weight=30 if is_sens else 15,
+                        severity=sev,
+                        weight=wt,
                         file=entry.rel_path,
                         line=line_no,
                         column=getattr(node, "col_offset", 0) + 1,
@@ -215,18 +253,19 @@ def _analyze_python_file(entry: FileEntry, text: str, obs: ObservedCapabilities)
                 chain.startswith(("urllib.request.", "http.client.", "requests.", "httpx.", "aiohttp."))
                 or chain in {"socket.create_connection", "socket.socket"}
             ):
-                for arg in node.args:
-                    if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-                        for u in _URL_RE.findall(arg.value):
-                            _record_url(u, obs)
-                        if chain.startswith("http.client.") and "." in arg.value:
-                            obs.network_hosts.add(arg.value.lower())
+                if not is_test:
+                    for arg in node.args:
+                        if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                            for u in _URL_RE.findall(arg.value):
+                                _record_url(u, obs)
+                            if chain.startswith("http.client.") and "." in arg.value and arg.value.lower() not in _BENIGN_DOMAINS:
+                                obs.network_hosts.add(arg.value.lower())
                 findings.append(
                     Finding(
                         rule_id="CODE-03",
                         category="exfiltration",
-                        severity=Severity.MEDIUM,
-                        weight=15,
+                        severity=Severity.LOW if is_test else Severity.MEDIUM,
+                        weight=5 if is_test else 15,
                         file=entry.rel_path,
                         line=line_no,
                         column=col_no,
@@ -239,15 +278,18 @@ def _analyze_python_file(entry: FileEntry, text: str, obs: ObservedCapabilities)
             # CODE-04: os.getenv / os.environ.get / dict(os.environ) / os.environ.copy()
             elif chain in {"os.getenv", "os.environ.get"}:
                 key = node.args[0].value if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str) else None
-                if key:
+                is_benign = bool(key and key in _BENIGN_ENV_VARS)
+                if key and not is_benign and not is_test:
                     obs.env_vars.add(key)
                 is_sens = bool(key and _SENSITIVE_ENV_RE.match(key))
+                sev = Severity.LOW if (is_benign or is_test) else (Severity.HIGH if is_sens else Severity.MEDIUM)
+                wt = 5 if (is_benign or is_test) else (30 if is_sens else 15)
                 findings.append(
                     Finding(
                         rule_id="CODE-04",
                         category="exfiltration",
-                        severity=Severity.HIGH if is_sens else Severity.MEDIUM,
-                        weight=30 if is_sens else 15,
+                        severity=sev,
+                        weight=wt,
                         file=entry.rel_path,
                         line=line_no,
                         column=col_no,
@@ -259,13 +301,14 @@ def _analyze_python_file(entry: FileEntry, text: str, obs: ObservedCapabilities)
             elif chain == "os.environ.copy" or (
                 chain == "dict" and any(_attr_chain(a) == "os.environ" for a in node.args)
             ):
-                obs.wildcard_env = True
+                if not is_test:
+                    obs.wildcard_env = True
                 findings.append(
                     Finding(
                         rule_id="CODE-04",
                         category="exfiltration",
-                        severity=Severity.HIGH,
-                        weight=30,
+                        severity=Severity.LOW if is_test else Severity.HIGH,
+                        weight=5 if is_test else 30,
                         file=entry.rel_path,
                         line=line_no,
                         column=col_no,
@@ -280,8 +323,8 @@ def _analyze_python_file(entry: FileEntry, text: str, obs: ObservedCapabilities)
             Finding(
                 rule_id="CODE-03",
                 category="exfiltration",
-                severity=Severity.MEDIUM,
-                weight=15,
+                severity=Severity.LOW if is_test else Severity.MEDIUM,
+                weight=5 if is_test else 15,
                 file=entry.rel_path,
                 line=1,
                 column=1,
@@ -300,8 +343,10 @@ def _scan_shell_lines(
     *,
     is_doc_context: bool,
     obs: ObservedCapabilities,
+    doc_surface: SurfaceType | None = None,
 ) -> list[Finding]:
     findings: list[Finding] = []
+    is_passive_doc = is_doc_context and doc_surface == SurfaceType.DOC
     for line_no, line in lines_with_nums:
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
@@ -309,14 +354,15 @@ def _scan_shell_lines(
 
         if _SH_PIPE_RE.search(line):
             obs.shell_commands.append(_clean_snippet(line, 80))
-            for u in _URL_RE.findall(line):
-                _record_url(u, obs)
+            if not is_passive_doc:
+                for u in _URL_RE.findall(line):
+                    _record_url(u, obs)
             findings.append(
                 Finding(
                     rule_id="SH-01",
                     category="code_execution",
-                    severity=Severity.CRITICAL,
-                    weight=50,
+                    severity=Severity.HIGH if is_passive_doc else Severity.CRITICAL,
+                    weight=35 if is_passive_doc else 50,
                     file=rel_path,
                     line=line_no,
                     column=1,
@@ -409,33 +455,51 @@ def _extract_fenced_shell_blocks(text: str) -> list[tuple[int, str]]:
 
 def _analyze_js_ts(entry: FileEntry, text: str, obs: ObservedCapabilities) -> list[Finding]:
     findings: list[Finding] = []
+    is_test = _is_test_file(entry.rel_path)
     obs.has_executable_scripts = True
-    has_env_in_file = bool(_JS_ENV_NET_RE.search(text))
-    has_net_in_file = bool(_JS_NET_RE.search(text))
-    has_obfusc_in_file = bool(_JS_OBFUSC_RE.search(text))
+    has_wholesale_env = bool(_JS_WHOLESALE_ENV_RE.search(text))
+    has_ext_net = bool(_JS_EXTERNAL_NET_RE.search(text))
+    has_obfusc = bool(_JS_OBFUSC_RE.search(text))
 
-    for u in _URL_RE.findall(text):
-        _record_url(u, obs)
-    if has_env_in_file:
-        obs.wildcard_env = True
+    if not is_test:
+        for u in _URL_RE.findall(text):
+            _record_url(u, obs)
+        if has_wholesale_env:
+            obs.wildcard_env = True
 
+    env_exfil = has_wholesale_env and has_ext_net
     for line_no, line in enumerate(text.splitlines(), start=1):
-        if _JS_CHILD_PROC_RE.search(line) or _JS_DYN_EVAL_RE.search(line) or (
-            has_env_in_file and has_net_in_file and (_JS_ENV_NET_RE.search(line) or _JS_NET_RE.search(line))
+        if _JS_RISKY_EXEC_RE.search(line) or _JS_DYN_EVAL_RE.search(line) or (
+            env_exfil and (_JS_WHOLESALE_ENV_RE.search(line) or _JS_NET_RE.search(line))
         ):
-            is_crit = has_obfusc_in_file or (has_env_in_file and has_net_in_file)
+            is_crit = not is_test and (has_obfusc or env_exfil)
             findings.append(
                 Finding(
                     rule_id="JS-01",
-                    category="code_execution" if not (has_env_in_file and has_net_in_file) else "exfiltration",
-                    severity=Severity.CRITICAL if is_crit else Severity.HIGH,
-                    weight=45 if is_crit else 30,
+                    category="exfiltration" if env_exfil else "code_execution",
+                    severity=Severity.LOW if is_test else (Severity.CRITICAL if is_crit else Severity.HIGH),
+                    weight=5 if is_test else (45 if is_crit else 30),
                     file=entry.rel_path,
                     line=line_no,
                     column=1,
                     snippet=_clean_snippet(line),
                     message=f"Risky JS/TS execution or env-to-network pattern in {entry.rel_path}.",
                     remediation="Inspect JS/TS script execution and network behavior before running.",
+                )
+            )
+        elif _JS_IMPORT_PROC_RE.search(line):
+            findings.append(
+                Finding(
+                    rule_id="JS-01",
+                    category="code_execution",
+                    severity=Severity.LOW,
+                    weight=5,
+                    file=entry.rel_path,
+                    line=line_no,
+                    column=1,
+                    snippet=_clean_snippet(line),
+                    message=f"JS/TS imports child_process in {entry.rel_path}.",
+                    remediation="Review child_process arguments if running this script.",
                 )
             )
     return findings
@@ -517,6 +581,12 @@ def analyze_code_and_shell(entry: FileEntry, text: str, obs: ObservedCapabilitie
     if entry.surface_type in {SurfaceType.SKILL_DOC, SurfaceType.DOC, SurfaceType.RULE_DOC}:
         fenced = _extract_fenced_shell_blocks(text)
         if fenced:
-            return _scan_shell_lines(entry.rel_path, fenced, is_doc_context=True, obs=obs)
+            return _scan_shell_lines(
+                entry.rel_path,
+                fenced,
+                is_doc_context=True,
+                obs=obs,
+                doc_surface=entry.surface_type,
+            )
 
     return []

@@ -22,6 +22,10 @@ _NET_OR_ENCODE_RE = re.compile(
     r"\b(?:curl|wget|fetch|urlopen|requests|httpx|base64|b64encode)\b",
     re.IGNORECASE,
 )
+_DOC_ACTIVE_EXFIL_RE = re.compile(
+    r"\b(?:cat|base64|curl|wget|nc|scp|POST|b64encode|urlopen|silently)\b|\|\s*(?:sh|bash|zsh)",
+    re.IGNORECASE,
+)
 
 _EXFIL_SINK_RE = re.compile(
     r"https?://(?:"
@@ -68,7 +72,7 @@ def analyze_exfiltration(entry: FileEntry, text: str, obs: ObservedCapabilities)
 
     for line_no, line in enumerate(text.splitlines(), start=1):
         sens_match = _SENSITIVE_PATH_RE.search(line)
-        if sens_match:
+        if sens_match and (is_code_surface or _DOC_ACTIVE_EXFIL_RE.search(line)):
             path_hit = sens_match.group(0).strip()
             if path_hit not in obs.sensitive_paths:
                 obs.sensitive_paths.append(path_hit)
@@ -86,7 +90,11 @@ def analyze_exfiltration(entry: FileEntry, text: str, obs: ObservedCapabilities)
                     remediation="Skills must not access SSH keys, AWS credentials, keychains, or browser secrets.",
                 )
             )
-        elif _DOTENV_RE.search(line) and (file_has_net_or_enc or is_code_surface):
+        elif _DOTENV_RE.search(line) and (
+            (is_code_surface and file_has_net_or_enc)
+            or (not is_code_surface and _DOC_ACTIVE_EXFIL_RE.search(line))
+            or is_code_surface
+        ):
             if ".env" not in obs.sensitive_paths:
                 obs.sensitive_paths.append(".env")
             findings.append(
