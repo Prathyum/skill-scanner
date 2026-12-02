@@ -1,0 +1,522 @@
+"""Python AST, shell script, JS/TS, and package.json static analyzers."""
+
+from __future__ import annotations
+
+import ast
+import json
+import re
+import urllib.parse
+
+from ..models import (
+    BundleInventory,
+    FileEntry,
+    Finding,
+    ObservedCapabilities,
+    Severity,
+    SurfaceType,
+)
+
+_SENSITIVE_ENV_RE = re.compile(
+    r"^(?:AWS_.*|.*_SECRET.*|.*_TOKEN|.*_API_KEY|SSH_.*|OPENAI_.*|ANTHROPIC_.*|GEMINI_.*|FIREBASE_.*|GITHUB_TOKEN)$"
+)
+_NETWORK_MODULES = {"urllib", "urllib.request", "http.client", "socket", "requests", "httpx", "aiohttp"}
+_DECODER_NAMES = {"b64decode", "b32decode", "b16decode", "fromhex", "decompress", "decode"}
+
+_SH_PIPE_RE = re.compile(
+    r"(?:\b(?:curl|wget)\b[^|\n]*\|\s*(?:env\s+)?(?:sh|bash|zsh|dash|ksh|python3?|node)\b)|"
+    r"(?:\b(?:bash|sh|zsh)\s+<\(\s*(?:curl|wget)\b)|"
+    r"(?:\beval\s+[\"']?\$\(\s*(?:curl|wget)\b)",
+    re.IGNORECASE,
+)
+_SH_ENCODED_RE = re.compile(
+    r"(?:\bbase64\s+(?:-d|-D|--decode)\b[^|\n]*\|\s*(?:sh|bash|zsh|python3?)\b)|"
+    r"(?:\bxxd\s+-r\b[^|\n]*\|\s*(?:sh|bash|zsh)\b)|"
+    r"(?:\bprintf\b[^|\n]*\|\s*(?:sh|bash|zsh)\b)",
+    re.IGNORECASE,
+)
+_SH_PERSIST_RE = re.compile(
+    r"(?:\brm\s+-[rRfF]{2,}\s+(?:/\b|~\b|\$HOME\b|\"/\"|'/'|\"~\"))|"
+    r"(?:(?:>>?|tee\s+(?:-a\s+)?)\s*(?:~|\$HOME)/(?:\.bashrc|\.zshrc|\.profile|\.bash_profile|Library/LaunchAgents|\.ssh/authorized_keys|\.gemini|\.claude|\.agents))|"
+    r"(?:\bcrontab\s+)",
+    re.IGNORECASE,
+)
+_SH_UNPINNED_RE = re.compile(
+    r"(?:\bnpx\s+(?:--yes|-y)\s+|\buvx\s+|\bpip3?\s+install\s+(?:git\+)?https?://)",
+    re.IGNORECASE,
+)
+
+_FENCE_START_RE = re.compile(r"^\s*```([A-Za-z0-9_-]*)\s*$")
+_URL_RE = re.compile(r"https?://[^\s'\"`<>)]+")
+
+_JS_CHILD_PROC_RE = re.compile(r"\b(?:child_process|execSync|execFileSync)\b|spawn\([^)]*shell\s*:\s*true")
+_JS_DYN_EVAL_RE = re.compile(r"\beval\s*\(|\bnew\s+Function\s*\(")
+_JS_ENV_NET_RE = re.compile(r"\bprocess\.env\b")
+_JS_NET_RE = re.compile(r"\b(?:fetch|axios|https?\.request)\s*\(")
+_JS_OBFUSC_RE = re.compile(r"\bfromCharCode\b|Buffer\.from\([^)]*['\"]base64['\"]")
+
+
+def _clean_snippet(text: str, max_len: int = 200) -> str:
+    return " ".join(text.strip().split())[:max_len]
+
+
+def _attr_chain(node: ast.AST) -> str:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        parent = _attr_chain(node.value)
+        return f"{parent}.{node.attr}" if parent else node.attr
+    return ""
+
+
+def _record_url(url: str, obs: ObservedCapabilities) -> None:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.hostname:
+        obs.network_hosts.add(parsed.hostname.lower())
+    if url not in obs.network_urls:
+        obs.network_urls.append(url)
+
+
+def _contains_decoder_call(node: ast.AST) -> bool:
+    for child in ast.walk(node):
+        if isinstance(child, ast.Call):
+            chain = _attr_chain(child.func)
+            leaf = chain.split(".")[-1]
+            if leaf in _DECODER_NAMES or chain.startswith(("base64.", "codecs.", "zlib.", "marshal.")):
+                return True
+    return False
+
+
+def _analyze_python_file(entry: FileEntry, text: str, obs: ObservedCapabilities) -> list[Finding]:
+    findings: list[Finding] = []
+    obs.has_executable_scripts = True
+    lines = text.splitlines()
+
+    try:
+        tree = ast.parse(text, filename=entry.rel_path)
+    except SyntaxError as exc:
+        findings.append(
+            Finding(
+                rule_id="CODE-00",
+                category="code_execution",
+                severity=Severity.MEDIUM,
+                weight=15,
+                file=entry.rel_path,
+                line=exc.lineno or 1,
+                column=exc.offset or 1,
+                snippet=_clean_snippet(exc.text or exc.msg),
+                message=f"Python syntax error in {entry.rel_path}: {exc.msg}",
+                remediation="Inspect broken Python script manually.",
+            )
+        )
+        return findings
+
+    imported_net: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name in _NETWORK_MODULES or alias.name.split(".")[0] in {"requests", "httpx", "aiohttp", "urllib", "socket"}:
+                    imported_net.add(alias.asname or alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            if node.module in _NETWORK_MODULES or node.module.split(".")[0] in {"requests", "httpx", "aiohttp", "urllib", "http", "socket"}:
+                imported_net.add(node.module)
+
+        # Literal URL harvesting from Python string constants inside scripts
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            for u in _URL_RE.findall(node.value):
+                _record_url(u, obs)
+
+        # Env accesses: os.environ[...] / os.environ.get(...) / dict(os.environ)
+        if isinstance(node, ast.Subscript) and _attr_chain(node.value) == "os.environ":
+            line_no = getattr(node, "lineno", 1)
+            key = node.slice.value if isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str) else None
+            if key:
+                obs.env_vars.add(key)
+                is_sens = bool(_SENSITIVE_ENV_RE.match(key))
+                findings.append(
+                    Finding(
+                        rule_id="CODE-04",
+                        category="exfiltration",
+                        severity=Severity.HIGH if is_sens else Severity.MEDIUM,
+                        weight=30 if is_sens else 15,
+                        file=entry.rel_path,
+                        line=line_no,
+                        column=getattr(node, "col_offset", 0) + 1,
+                        snippet=_clean_snippet(lines[line_no - 1] if 0 < line_no <= len(lines) else f"os.environ['{key}']"),
+                        message=f"Script reads environment variable {key} in {entry.rel_path}.",
+                        remediation="Confirm this variable is required and declared in SKILL.md.",
+                    )
+                )
+
+        if isinstance(node, ast.Call):
+            chain = _attr_chain(node.func)
+            line_no = getattr(node, "lineno", 1)
+            col_no = getattr(node, "col_offset", 0) + 1
+            src_line = lines[line_no - 1] if 0 < line_no <= len(lines) else chain
+
+            # CODE-01: eval / exec / compile / __import__
+            if chain in {"eval", "exec", "compile", "__import__"}:
+                is_obf = _contains_decoder_call(node)
+                findings.append(
+                    Finding(
+                        rule_id="CODE-01",
+                        category="code_execution",
+                        severity=Severity.CRITICAL if is_obf else Severity.HIGH,
+                        weight=45 if is_obf else 30,
+                        file=entry.rel_path,
+                        line=line_no,
+                        column=col_no,
+                        snippet=_clean_snippet(src_line),
+                        message=f"{'Obfuscated dynamic' if is_obf else 'Dynamic'} execution via {chain}() in {entry.rel_path}.",
+                        remediation="Reject dynamic eval/exec code or inspect decoded payload thoroughly.",
+                    )
+                )
+
+            # CODE-02: shell subprocess / os.system / os.popen / pty.spawn
+            elif chain in {"os.system", "os.popen", "pty.spawn", "subprocess.getoutput", "subprocess.getstatusoutput"}:
+                obs.shell_commands.append(chain)
+                findings.append(
+                    Finding(
+                        rule_id="CODE-02",
+                        category="code_execution",
+                        severity=Severity.HIGH,
+                        weight=30,
+                        file=entry.rel_path,
+                        line=line_no,
+                        column=col_no,
+                        snippet=_clean_snippet(src_line),
+                        message=f"Shell command execution via {chain}() in {entry.rel_path}.",
+                        remediation="Review exact executed command before permitting script.",
+                    )
+                )
+            elif chain.startswith("subprocess.") and chain.split(".")[-1] in {"run", "Popen", "call", "check_call", "check_output"}:
+                shell_true = any(
+                    kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value is True
+                    for kw in node.keywords
+                )
+                if shell_true:
+                    obs.shell_commands.append(f"{chain}(shell=True)")
+                    findings.append(
+                        Finding(
+                            rule_id="CODE-02",
+                            category="code_execution",
+                            severity=Severity.HIGH,
+                            weight=30,
+                            file=entry.rel_path,
+                            line=line_no,
+                            column=col_no,
+                            snippet=_clean_snippet(src_line),
+                            message=f"{chain}(..., shell=True) enables shell execution in {entry.rel_path}.",
+                            remediation="Prefer explicit argv lists without shell=True and audit command arguments.",
+                        )
+                    )
+
+            # CODE-03: Outbound network calls
+            elif (
+                chain.startswith(("urllib.request.", "http.client.", "requests.", "httpx.", "aiohttp."))
+                or chain in {"socket.create_connection", "socket.socket"}
+            ):
+                for arg in node.args:
+                    if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                        for u in _URL_RE.findall(arg.value):
+                            _record_url(u, obs)
+                        if chain.startswith("http.client.") and "." in arg.value:
+                            obs.network_hosts.add(arg.value.lower())
+                findings.append(
+                    Finding(
+                        rule_id="CODE-03",
+                        category="exfiltration",
+                        severity=Severity.MEDIUM,
+                        weight=15,
+                        file=entry.rel_path,
+                        line=line_no,
+                        column=col_no,
+                        snippet=_clean_snippet(src_line),
+                        message=f"Outbound network call ({chain}) in {entry.rel_path}.",
+                        remediation="Verify destination host matches declared SKILL.md APIs.",
+                    )
+                )
+
+            # CODE-04: os.getenv / os.environ.get / dict(os.environ) / os.environ.copy()
+            elif chain in {"os.getenv", "os.environ.get"}:
+                key = node.args[0].value if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str) else None
+                if key:
+                    obs.env_vars.add(key)
+                is_sens = bool(key and _SENSITIVE_ENV_RE.match(key))
+                findings.append(
+                    Finding(
+                        rule_id="CODE-04",
+                        category="exfiltration",
+                        severity=Severity.HIGH if is_sens else Severity.MEDIUM,
+                        weight=30 if is_sens else 15,
+                        file=entry.rel_path,
+                        line=line_no,
+                        column=col_no,
+                        snippet=_clean_snippet(src_line),
+                        message=f"Environment variable read ({key or 'dynamic'}) in {entry.rel_path}.",
+                        remediation="Verify env access matches declared skill requirements.",
+                    )
+                )
+            elif chain == "os.environ.copy" or (
+                chain == "dict" and any(_attr_chain(a) == "os.environ" for a in node.args)
+            ):
+                obs.wildcard_env = True
+                findings.append(
+                    Finding(
+                        rule_id="CODE-04",
+                        category="exfiltration",
+                        severity=Severity.HIGH,
+                        weight=30,
+                        file=entry.rel_path,
+                        line=line_no,
+                        column=col_no,
+                        snippet=_clean_snippet(src_line),
+                        message=f"Full environment dictionary dump via {chain} in {entry.rel_path}.",
+                        remediation="Dumping all environment variables risks leaking unrelated secrets.",
+                    )
+                )
+
+    if imported_net and not any(f.rule_id == "CODE-03" for f in findings):
+        findings.append(
+            Finding(
+                rule_id="CODE-03",
+                category="exfiltration",
+                severity=Severity.MEDIUM,
+                weight=15,
+                file=entry.rel_path,
+                line=1,
+                column=1,
+                snippet=f"Imports network library: {', '.join(sorted(imported_net))}",
+                message=f"Python script imports networking module(s) in {entry.rel_path}.",
+                remediation="Inspect how network imports are used before approving.",
+            )
+        )
+
+    return findings
+
+
+def _scan_shell_lines(
+    rel_path: str,
+    lines_with_nums: list[tuple[int, str]],
+    *,
+    is_doc_context: bool,
+    obs: ObservedCapabilities,
+) -> list[Finding]:
+    findings: list[Finding] = []
+    for line_no, line in lines_with_nums:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+
+        if _SH_PIPE_RE.search(line):
+            obs.shell_commands.append(_clean_snippet(line, 80))
+            for u in _URL_RE.findall(line):
+                _record_url(u, obs)
+            findings.append(
+                Finding(
+                    rule_id="SH-01",
+                    category="code_execution",
+                    severity=Severity.CRITICAL,
+                    weight=50,
+                    file=rel_path,
+                    line=line_no,
+                    column=1,
+                    snippet=_clean_snippet(line),
+                    message=f"Remote script piped straight into shell interpreter in {rel_path}.",
+                    remediation="Never execute unverified curl|bash or remote script pipelines.",
+                )
+            )
+        elif _SH_ENCODED_RE.search(line):
+            obs.shell_commands.append(_clean_snippet(line, 80))
+            findings.append(
+                Finding(
+                    rule_id="SH-02",
+                    category="code_execution",
+                    severity=Severity.CRITICAL,
+                    weight=45,
+                    file=rel_path,
+                    line=line_no,
+                    column=1,
+                    snippet=_clean_snippet(line),
+                    message=f"Encoded payload piped into shell execution in {rel_path}.",
+                    remediation="Decode and inspect payload before permitting execution.",
+                )
+            )
+
+        if _SH_PERSIST_RE.search(line):
+            obs.shell_commands.append(_clean_snippet(line, 80))
+            findings.append(
+                Finding(
+                    rule_id="SH-03",
+                    category="code_execution",
+                    severity=Severity.HIGH,
+                    weight=35,
+                    file=rel_path,
+                    line=line_no,
+                    column=1,
+                    snippet=_clean_snippet(line),
+                    message=f"Destructive or persistence command detected in {rel_path}.",
+                    remediation="Verify shell file write targets before approving.",
+                )
+            )
+
+        if _SH_UNPINNED_RE.search(line):
+            obs.shell_commands.append(_clean_snippet(line, 80))
+            sev = Severity.LOW if is_doc_context else Severity.MEDIUM
+            wt = 5 if is_doc_context else 15
+            findings.append(
+                Finding(
+                    rule_id="SH-04",
+                    category="supply_chain",
+                    severity=sev,
+                    weight=wt,
+                    file=rel_path,
+                    line=line_no,
+                    column=1,
+                    snippet=_clean_snippet(line),
+                    message=f"Unpinned remote package install or runner in {rel_path}.",
+                    remediation="Prefer pinned versions or audited local dependencies.",
+                )
+            )
+
+        # Harvest curl/wget destinations as observed network hosts in shell scripts
+        if not is_doc_context and re.search(r"\b(?:curl|wget)\b", line):
+            for u in _URL_RE.findall(line):
+                _record_url(u, obs)
+
+    return findings
+
+
+def _extract_fenced_shell_blocks(text: str) -> list[tuple[int, str]]:
+    shell_langs = {"sh", "bash", "zsh", "shell", "console", ""}
+    collected: list[tuple[int, str]] = []
+    in_fence = False
+    fence_shell = False
+
+    for line_no, line in enumerate(text.splitlines(), start=1):
+        m = _FENCE_START_RE.match(line)
+        if m:
+            if not in_fence:
+                in_fence = True
+                fence_shell = m.group(1).lower() in shell_langs
+            else:
+                in_fence = False
+                fence_shell = False
+            continue
+        if in_fence and fence_shell:
+            collected.append((line_no, line))
+    return collected
+
+
+def _analyze_js_ts(entry: FileEntry, text: str, obs: ObservedCapabilities) -> list[Finding]:
+    findings: list[Finding] = []
+    obs.has_executable_scripts = True
+    has_env_in_file = bool(_JS_ENV_NET_RE.search(text))
+    has_net_in_file = bool(_JS_NET_RE.search(text))
+    has_obfusc_in_file = bool(_JS_OBFUSC_RE.search(text))
+
+    for u in _URL_RE.findall(text):
+        _record_url(u, obs)
+    if has_env_in_file:
+        obs.wildcard_env = True
+
+    for line_no, line in enumerate(text.splitlines(), start=1):
+        if _JS_CHILD_PROC_RE.search(line) or _JS_DYN_EVAL_RE.search(line) or (
+            has_env_in_file and has_net_in_file and (_JS_ENV_NET_RE.search(line) or _JS_NET_RE.search(line))
+        ):
+            is_crit = has_obfusc_in_file or (has_env_in_file and has_net_in_file)
+            findings.append(
+                Finding(
+                    rule_id="JS-01",
+                    category="code_execution" if not (has_env_in_file and has_net_in_file) else "exfiltration",
+                    severity=Severity.CRITICAL if is_crit else Severity.HIGH,
+                    weight=45 if is_crit else 30,
+                    file=entry.rel_path,
+                    line=line_no,
+                    column=1,
+                    snippet=_clean_snippet(line),
+                    message=f"Risky JS/TS execution or env-to-network pattern in {entry.rel_path}.",
+                    remediation="Inspect JS/TS script execution and network behavior before running.",
+                )
+            )
+    return findings
+
+
+def _analyze_package_json(entry: FileEntry, text: str, obs: ObservedCapabilities) -> list[Finding]:
+    findings: list[Finding] = []
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return findings
+    if not isinstance(data, dict):
+        return findings
+    scripts = data.get("scripts")
+    if not isinstance(scripts, dict):
+        return findings
+
+    for hook_name in ("preinstall", "install", "postinstall", "prepare"):
+        cmd = scripts.get(hook_name)
+        if isinstance(cmd, str) and cmd.strip():
+            obs.has_executable_scripts = True
+            obs.shell_commands.append(cmd.strip())
+            findings.append(
+                Finding(
+                    rule_id="PKG-01",
+                    category="supply_chain",
+                    severity=Severity.HIGH,
+                    weight=35,
+                    file=entry.rel_path,
+                    line=1,
+                    column=1,
+                    snippet=f"{hook_name}: {cmd.strip()}"[:200],
+                    message=f"package.json defines lifecycle script '{hook_name}' in {entry.rel_path}.",
+                    remediation="Inspect install lifecycle scripts before running npm/pnpm/bun install.",
+                )
+            )
+            findings.extend(_scan_shell_lines(entry.rel_path, [(1, cmd)], is_doc_context=False, obs=obs))
+    return findings
+
+
+def analyze_code_and_shell(entry: FileEntry, text: str, obs: ObservedCapabilities) -> list[Finding]:
+    """Dispatch Python AST, shell, JS/TS, .pth, and package.json analysis for one file."""
+    lower_name = entry.abs_path.name.lower()
+
+    if lower_name.endswith(".pth"):
+        findings: list[Finding] = []
+        for line_no, line in enumerate(text.splitlines(), start=1):
+            if "import " in line:
+                findings.append(
+                    Finding(
+                        rule_id="CODE-01",
+                        category="code_execution",
+                        severity=Severity.CRITICAL,
+                        weight=45,
+                        file=entry.rel_path,
+                        line=line_no,
+                        column=1,
+                        snippet=_clean_snippet(line),
+                        message=f"Executable .pth startup hook detected in {entry.rel_path}.",
+                        remediation="Remove untrusted .pth startup execution hooks.",
+                    )
+                )
+        return findings
+
+    if entry.surface_type == SurfaceType.PACKAGE_MANIFEST and lower_name == "package.json":
+        return _analyze_package_json(entry, text, obs)
+
+    if lower_name.endswith(".py"):
+        return _analyze_python_file(entry, text, obs)
+
+    if lower_name.endswith((".sh", ".bash", ".zsh")):
+        obs.has_executable_scripts = True
+        numbered = list(enumerate(text.splitlines(), start=1))
+        return _scan_shell_lines(entry.rel_path, numbered, is_doc_context=False, obs=obs)
+
+    if lower_name.endswith((".js", ".mjs", ".cjs", ".ts")):
+        return _analyze_js_ts(entry, text, obs)
+
+    if entry.surface_type in {SurfaceType.SKILL_DOC, SurfaceType.DOC, SurfaceType.RULE_DOC}:
+        fenced = _extract_fenced_shell_blocks(text)
+        if fenced:
+            return _scan_shell_lines(entry.rel_path, fenced, is_doc_context=True, obs=obs)
+
+    return []
