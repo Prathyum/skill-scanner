@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Defense-in-Depth Layer Stack</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper:   #f7f8fa;
+      --color-ink:     #172030;
+      --color-muted:   #4a586e;
+      --color-accent:  #b83227;
+      --font-sans:     'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+      --font-serif:    'Instrument Serif', Georgia, serif;
+      --font-mono:     'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background: var(--color-paper);
+      color: var(--color-ink);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 3rem 2rem;
+    }
+
+    .frame { max-width: 1200px; width: 100%; }
+    .diagram-container { width: 100%; overflow-x: auto; }
+
+    .eyebrow {
+      font-family: var(--font-mono);
+      font-size: 0.66rem;
+      font-weight: 500;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: var(--color-muted);
+      margin-bottom: 0.5rem;
+    }
+
+    h1 {
+      font-family: var(--font-serif);
+      font-size: clamp(1.5rem, 2.4vw + 0.75rem, 2rem);
+      font-weight: 400;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+      color: var(--color-ink);
+      margin-bottom: 1.5rem;
+    }
+
+    svg { width: 100%; min-width: 1000px; display: block; }
+    @media print {
+      .diagram-container { overflow-x: visible; }
+      svg { min-width: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <p class="eyebrow">Layer Stack · Compensating Controls</p>
+    <h1>Defense-in-depth across v1 static core, v2 LLM judge, and v3 sandbox</h1>
+
+    <div class="diagram-container">
+      <svg viewBox="0 0 1000 436" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="defense-layers-title defense-layers-desc">
+        <title id="defense-layers-title">Skill Scanner compensating defense-in-depth layers</title>
+        <desc id="defense-layers-desc">Four stacked security layers from shipped v1 static quarantine and PreToolUse receipt gating to planned v2 toolless LLM judge and v3 Docker canary sandbox under monotonic escalation.</desc>
+
+        <rect width="100%" height="100%" fill="#f7f8fa"/>
+
+        <!-- Left direction margin rail -->
+        <text x="72" y="48" fill="#4a586e" font-size="8" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace" text-anchor="middle" letter-spacing="0.18em">RAW RISK</text>
+        <line x1="72" y1="60" x2="72" y2="324" stroke="rgba(23,32,48,0.30)" stroke-width="1"/>
+        <polygon points="68,324 76,324 72,332" fill="#4a586e"/>
+        <text x="72" y="348" fill="#4a586e" font-size="8" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace" text-anchor="middle" letter-spacing="0.18em">RESIDUAL</text>
+
+        <!-- Stack top hairline -->
+        <line x1="140" y1="60" x2="972" y2="60" stroke="rgba(23,32,48,0.12)" stroke-width="1"/>
+
+        <!-- L1: Static Quarantine & AST (FOCAL v1) -->
+        <rect x="140" y="60" width="832" height="68" fill="rgba(184,50,39,0.08)"/>
+        <rect x="140" y="60" width="832" height="68" fill="none" stroke="#b83227" stroke-width="1.2"/>
+        <rect x="156" y="76" width="64" height="16" rx="2" fill="transparent" stroke="rgba(184,50,39,0.50)" stroke-width="0.8"/>
+        <text x="188" y="87" fill="#b83227" font-size="8" font-weight="600" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace" text-anchor="middle" letter-spacing="0.10em">L1 · v1</text>
+        <text x="244" y="88" fill="#172030" font-size="14" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif">Static Quarantine &amp; AST Core</text>
+        <text x="956" y="88" fill="#b83227" font-size="9.5" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace" text-anchor="end">Unicode, AST, shell/JS, hooks, CAP-01</text>
+        <text x="244" y="110" fill="#4a586e" font-size="9.5" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace">Gap -&gt; subtle prose social engineering</text>
+
+        <!-- L2: PreToolUse Gate & SHA-256 Receipts (v1) -->
+        <rect x="140" y="128" width="832" height="68" fill="#ffffff"/>
+        <line x1="140" y1="196" x2="972" y2="196" stroke="rgba(23,32,48,0.12)" stroke-width="1"/>
+        <rect x="156" y="144" width="64" height="16" rx="2" fill="transparent" stroke="rgba(23,32,48,0.28)" stroke-width="0.8"/>
+        <text x="188" y="155" fill="#4a586e" font-size="8" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace" text-anchor="middle" letter-spacing="0.10em">L2 · v1</text>
+        <text x="244" y="156" fill="#172030" font-size="14" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif">PreToolUse Gate &amp; SHA-256 Receipts</text>
+        <text x="956" y="156" fill="#4a586e" font-size="9.5" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace" text-anchor="end">7-day TTL, anti-TOCTOU, TTY BLOCK override</text>
+        <text x="244" y="178" fill="#4a586e" font-size="9.5" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace">Gap -&gt; paths explicitly allowlisted in policy.json</text>
+
+        <!-- L3: Toolless Hardened LLM Judge (v2) -->
+        <rect x="140" y="196" width="832" height="68" fill="#f7f8fa"/>
+        <line x1="140" y1="264" x2="972" y2="264" stroke="rgba(23,32,48,0.12)" stroke-width="1"/>
+        <rect x="156" y="212" width="64" height="16" rx="2" fill="transparent" stroke="rgba(23,32,48,0.28)" stroke-width="0.8"/>
+        <text x="188" y="223" fill="#4a586e" font-size="8" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace" text-anchor="middle" letter-spacing="0.10em">L3 · v2</text>
+        <text x="244" y="224" fill="#172030" font-size="14" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif">Toolless Hardened LLM Judge</text>
+        <text x="956" y="224" fill="#4a586e" font-size="9.5" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace" text-anchor="end">zero tools, nonce-delimited, SemanticReviewer</text>
+        <text x="244" y="246" fill="#4a586e" font-size="9.5" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace">Gap -&gt; obfuscated runtime-only payloads</text>
+
+        <!-- L4: Docker Canary Sandbox (v3) -->
+        <rect x="140" y="264" width="832" height="68" fill="#eef1f5"/>
+        <line x1="140" y1="332" x2="972" y2="332" stroke="rgba(23,32,48,0.12)" stroke-width="1"/>
+        <rect x="156" y="280" width="64" height="16" rx="2" fill="transparent" stroke="rgba(23,32,48,0.28)" stroke-width="0.8"/>
+        <text x="188" y="291" fill="#4a586e" font-size="8" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace" text-anchor="middle" letter-spacing="0.10em">L4 · v3</text>
+        <text x="244" y="292" fill="#172030" font-size="14" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif">Docker Canary Sandbox</text>
+        <text x="956" y="292" fill="#4a586e" font-size="9.5" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace" text-anchor="end">--network=none, decoy secrets, SANDBOX-01</text>
+        <text x="244" y="314" fill="#b83227" font-size="9.5" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace">Residual -&gt; container-aware dormant malware</text>
+
+        <!-- Monotonic invariant caption -->
+        <line x1="140" y1="364" x2="972" y2="364" stroke="rgba(23,32,48,0.10)" stroke-width="0.8"/>
+        <text x="140" y="388" fill="#4a586e" font-size="8" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace" letter-spacing="0.18em">MONOTONIC RULE</text>
+        <text x="268" y="388" fill="#4a586e" font-size="9.5" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif">Later layers can only escalate PASS -&gt; WARN -&gt; BLOCK; no semantic or sandbox check can clear a static block.</text>
+      </svg>
+    </div>
+  </div>
+</body>
+</html>
