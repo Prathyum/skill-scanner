@@ -1,40 +1,40 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 120" width="640" height="120" role="img" aria-labelledby="logo-light-title logo-light-desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 120" width="540" height="120" role="img" aria-labelledby="logo-light-title logo-light-desc">
   <title id="logo-light-title">skill-scanner logo</title>
   <desc id="logo-light-desc">Octagonal quarantine shield bisected by a horizontal scan beam beside the skill-scanner wordmark.</desc>
   <defs>
     <clipPath id="logo-light-shield-clip">
-      <path d="M 38,20 H 86 L 104,38 V 82 L 86,100 H 38 L 20,82 V 38 Z"/>
+      <path d="M 42,20 H 90 L 108,38 V 82 L 90,100 H 42 L 24,82 V 38 Z"/>
     </clipPath>
   </defs>
 
   <!-- Corner calibration reticle -->
   <g fill="none" stroke="#4a586e" stroke-width="1.5" stroke-linecap="square" opacity="0.65">
-    <path d="M 12,24 V 12 H 24"/>
-    <path d="M 100,12 H 112 V 24"/>
-    <path d="M 12,96 V 108 H 24"/>
-    <path d="M 100,108 H 112 V 96"/>
+    <path d="M 16,24 V 12 H 28"/>
+    <path d="M 104,12 H 116 V 24"/>
+    <path d="M 16,96 V 108 H 28"/>
+    <path d="M 104,108 H 116 V 96"/>
   </g>
 
   <!-- Octagonal quarantine shield -->
-  <path d="M 38,20 H 86 L 104,38 V 82 L 86,100 H 38 L 20,82 V 38 Z"
+  <path d="M 42,20 H 90 L 108,38 V 82 L 90,100 H 42 L 24,82 V 38 Z"
         fill="#f7f8fa" stroke="#172030" stroke-width="2.5" stroke-linejoin="miter"/>
 
   <!-- Scan wash above active beam -->
-  <rect x="20" y="36" width="84" height="24" fill="#b83227" fill-opacity="0.14" clip-path="url(#logo-light-shield-clip)"/>
+  <rect x="24" y="36" width="84" height="24" fill="#b83227" fill-opacity="0.14" clip-path="url(#logo-light-shield-clip)"/>
 
   <!-- Code syntax mark (< / >) inspected inside quarantine -->
   <g fill="none" stroke="#172030" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M 46,50 L 34,60 L 46,70"/>
-    <path d="M 78,50 L 90,60 L 78,70"/>
-    <path d="M 66,44 L 58,76"/>
+    <path d="M 50,50 L 38,60 L 50,70"/>
+    <path d="M 82,50 L 94,60 L 82,70"/>
+    <path d="M 70,44 L 62,76"/>
   </g>
 
   <!-- Active laser scan beam -->
-  <line x1="12" y1="60" x2="112" y2="60" stroke="#b83227" stroke-width="2.5" stroke-linecap="round"/>
-  <line x1="12" y1="54" x2="12" y2="66" stroke="#b83227" stroke-width="1.5" stroke-linecap="round"/>
-  <line x1="112" y1="54" x2="112" y2="66" stroke="#b83227" stroke-width="1.5" stroke-linecap="round"/>
+  <line x1="16" y1="60" x2="116" y2="60" stroke="#b83227" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="16" y1="54" x2="16" y2="66" stroke="#b83227" stroke-width="1.5" stroke-linecap="round"/>
+  <line x1="116" y1="54" x2="116" y2="66" stroke="#b83227" stroke-width="1.5" stroke-linecap="round"/>
 
   <!-- Wordmark + eyebrow subtitle -->
-  <text x="136" y="64" fill="#172030" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="40" font-weight="700" letter-spacing="-0.03em">skill-scanner</text>
-  <text x="138" y="90" fill="#4a586e" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace" font-size="11" font-weight="500" letter-spacing="0.10em">ZERO-EXECUTION SECURITY GATE FOR AI AGENT SKILLS</text>
+  <text x="140" y="64" fill="#172030" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="40" font-weight="700" letter-spacing="-0.03em">skill-scanner</text>
+  <text x="142" y="90" fill="#4a586e" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace" font-size="11" font-weight="500" letter-spacing="0.10em">ZERO-EXECUTION SECURITY GATE FOR AI AGENT SKILLS</text>
 </svg>

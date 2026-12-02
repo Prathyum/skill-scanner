@@ -2,11 +2,9 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/logo-light.svg">
-    <img alt="skill-scanner: Zero-execution security gate for AI agent skills" src="docs/assets/logo-light.svg" width="560">
+    <img alt="skill-scanner: Zero-execution security gate for AI agent skills" src="docs/assets/logo-light.svg" width="540">
   </picture>
-
   <p><strong>Inspect, sanitize, and gate untrusted AI agent skills and plugins before your coding agent ever reads or executes them.</strong></p>
-
   <p>
     <img src="https://img.shields.io/badge/Python-3.13%2B-172030?style=flat-square" alt="Python 3.13+">
     <img src="https://img.shields.io/badge/Dependencies-0%20Runtime-b83227?style=flat-square" alt="Zero Runtime Dependencies">
@@ -25,7 +23,7 @@ AI agent skills (`SKILL.md`, `scripts/`, `hooks.json`, `mcp_config.json`, `rules
 
 ```bash
 # 1. Clone and set up the offline-capable environment
-git clone <repo-url>
+git clone https://github.com/Prathyum/skill-scanner.git
 cd skill-scanner
 uv sync --python 3.13
 
@@ -37,9 +35,13 @@ uv run skill-scan install-safe https://github.com/owner/repo --harness antigravi
 uv run skill-scan install-safe https://github.com/owner/repo --harness antigravity
 ```
 
-Optional global binary install on your `PATH` (keeps harness adapters linked to the clone):
+Or run the CLI directly without cloning (note: harness adapters in `adapters/` require a clone):
 
 ```bash
+# One-shot scan from GitHub via uvx
+uvx --from git+https://github.com/Prathyum/skill-scanner skill-scan scan https://github.com/owner/repo
+
+# Or expose skill-scan globally from a local clone while keeping adapters linked
 uv tool install --editable .
 ```
 
@@ -79,7 +81,7 @@ Findings: None
 | Attack Surface | Rules & Detections | Protection / Guard |
 | --- | --- | --- |
 | **Prompt Smuggling** | `U+E0000` Unicode Tags, bidi overrides, zero-width clusters (preserving legitimate RTL/Indic ZWNJ), hidden HTML overrides | Stripped in `review_brief` and `install-safe` (`INJ-01..04`) |
-| **Code & Shell Execution** | Python `eval`/`exec` obfuscation, `shell=True`, `curl \| bash`, `base64 \| sh`, unpinned `npx`/`uvx`, JS `eval`/`execSync` | Static AST & syntax checks (`CODE-01..03`, `SH-01..04`, `JS-01`) |
+| **Code & Shell Execution** | Python `eval`/`exec` obfuscation, `shell=True`, <code>curl &#124; bash</code>, <code>base64 &#124; sh</code>, unpinned `npx`/`uvx`, JS `eval`/`execSync` | Static AST & syntax checks (`CODE-01..03`, `SH-01..04`, `JS-01`) |
 | **Credential Exfiltration** | Sensitive paths (`~/.ssh`, `.env`, keychain), Discord/Slack webhooks, high-entropy secrets, wholesale env dumps | Active-exfil & env access correlation (`EXF-01..03`, `CODE-04`) |
 | **Harness & Git Tampering** | Antigravity/Claude `hooks.json` overrides, raw MCP commands, `.git/hooks/`, `core.sshCommand`, stealth `rules/` directives | Caught before any tool reads or executes (`HOOK-01..02`, `MCP-01`, `RULE-01`) |
 | **Supply Chain & Intake** | `package.json` install lifecycle scripts, `.pth` startup hooks, spoofed binaries under media extensions, symlink escapes | Fails closed or blocks (`PKG-01`, `INTAKE-01..05`, `CAP-01`) |

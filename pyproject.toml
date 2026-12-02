@@ -13,5 +13,10 @@ dependencies = []
 [project.scripts]
 skill-scan = "skill_scanner.cli:main"
 
+[project.urls]
+Homepage = "https://github.com/Prathyum/skill-scanner"
+Repository = "https://github.com/Prathyum/skill-scanner"
+Issues = "https://github.com/Prathyum/skill-scanner/issues"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/skill_scanner"]
