@@ -1,0 +1,969 @@
+"""Stage 1: Zero-execution quarantine intake with SSRF and archive safety guards."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import ipaddress
+import json
+import os
+import posixpath
+import shutil
+import socket
+import stat
+import tarfile
+import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+from .models import Finding, Severity
+
+DEFAULT_MAX_DOWNLOAD_BYTES = 15 * 1024 * 1024
+DEFAULT_MAX_FILES = 500
+DEFAULT_MAX_FILE_BYTES = 2 * 1024 * 1024
+DEFAULT_MAX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024
+DEFAULT_MAX_RATIO = 100.0
+DEFAULT_MAX_REDIRECTS = 5
+DEFAULT_TIMEOUT_SECONDS = 15.0
+
+VOLATILE_GIT_PREFIXES = (
+    ".git/objects",
+    ".git/logs",
+    ".git/refs",
+    ".git/info",
+)
+VOLATILE_GIT_FILES = {
+    ".git/index",
+    ".git/packed-refs",
+    ".git/FETCH_HEAD",
+    ".git/ORIG_HEAD",
+    ".git/HEAD",
+    ".git/COMMIT_EDITMSG",
+}
+VOLATILE_CACHE_DIRS = {
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+}
+VOLATILE_FILES = {".DS_Store"}
+
+VENDORED_DEP_DIRS = {"node_modules", ".venv"}
+
+_ALLOWED_DOTFILES = {
+    ".mcp.json",
+    ".gitignore",
+    ".python-version",
+    ".nvmrc",
+    ".node-version",
+    ".editorconfig",
+}
+_ALLOWED_DOTDIRS = {
+    ".git",
+    ".agents",
+    ".agent",
+    ".claude",
+    ".claude-plugin",
+    ".antigravity-plugin",
+    ".gemini-plugin",
+}
+_SCRIPT_EXTENSIONS = {
+    ".sh",
+    ".bash",
+    ".zsh",
+    ".py",
+    ".js",
+    ".mjs",
+    ".cjs",
+    ".ts",
+    ".rb",
+    ".pl",
+}
+_TEXT_DOC_EXTENSIONS = {".md", ".markdown", ".txt", ".json", ".yaml", ".yml", ".toml"}
+_BINARY_EXTENSIONS = {".exe", ".dll", ".so", ".dylib", ".bin", ".o", ".a"}
+_EXECUTABLE_MAGICS = (
+    b"\x7fELF",
+    b"\xfe\xed\xfa\xce",
+    b"\xfe\xed\xfa\xcf",
+    b"\xce\xfa\xed\xfe",
+    b"\xcf\xfa\xed\xfe",
+    b"\xca\xfe\xba\xbe",
+)
+
+
+class IntakeError(Exception):
+    """Fail-closed intake error mapping to CLI exit code 2."""
+
+
+@dataclass(frozen=True)
+class GitHubTarget:
+    owner: str
+    repo: str
+    ref: str | None
+    subpath: str
+    kind: str  # "repo" | "tree" | "blob" | "raw"
+
+
+@dataclass(frozen=True)
+class StagedFile:
+    rel_path: str
+    abs_path: Path
+    size_bytes: int
+    sha256: str
+    is_binary: bool
+
+
+@dataclass
+class StagedBundle:
+    """Quarantined read-only snapshot of an external or local skill/plugin."""
+
+    root_path: Path
+    source: str
+    is_temporary: bool
+    files: list[StagedFile] = field(default_factory=list)
+    intake_findings: list[Finding] = field(default_factory=list)
+    truncated_files: int = 0
+    _cleanup_dir: tempfile.TemporaryDirectory[str] | None = None
+
+    def close(self) -> None:
+        if self._cleanup_dir is not None:
+            self._cleanup_dir.cleanup()
+            self._cleanup_dir = None
+
+    def __enter__(self) -> StagedBundle:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self.close()
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
+
+
+def _is_blocked_ip(ip_str: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(ip_str.split("%", 1)[0])
+    except ValueError:
+        return True
+    if (
+        addr.is_private
+        or addr.is_loopback
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_reserved
+        or addr.is_unspecified
+    ):
+        return True
+    if isinstance(addr, ipaddress.IPv4Address) and addr in ipaddress.ip_network("100.64.0.0/10"):
+        return True
+    return False
+
+
+def validate_remote_url(url: str, resolver: Callable[..., list[object]] = socket.getaddrinfo) -> None:
+    """Enforce HTTPS-only and reject private/loopback/metadata/reserved destinations."""
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "https":
+        raise IntakeError(f"Rejected non-HTTPS remote URL scheme: {parsed.scheme or '<empty>'}")
+    if parsed.username or parsed.password:
+        raise IntakeError("Rejected remote URL containing embedded credentials.")
+    host = parsed.hostname
+    if not host:
+        raise IntakeError("Remote URL missing hostname.")
+    lower_host = host.lower()
+    if lower_host == "localhost" or lower_host.endswith(".local") or lower_host.endswith(".internal"):
+        raise IntakeError(f"Rejected local/internal hostname: {host}")
+
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        if _is_blocked_ip(host):
+            raise IntakeError(f"Rejected blocked IP address literal: {host}")
+        return
+
+    port = parsed.port or 443
+    try:
+        infos = resolver(host, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise IntakeError(f"DNS resolution failed for {host}: {exc}") from exc
+
+    if not infos:
+        raise IntakeError(f"DNS resolution returned no addresses for {host}")
+
+    for info in infos:
+        sockaddr = info[4]  # type: ignore[index]
+        ip_str = sockaddr[0]  # type: ignore[index]
+        if _is_blocked_ip(str(ip_str)):
+            raise IntakeError(f"SSRF guard blocked private or reserved IP {ip_str} for host {host}")
+
+
+def parse_github_url(url: str) -> GitHubTarget | None:
+    """Parse supported github.com and raw.githubusercontent.com URL forms."""
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "https" or not parsed.hostname:
+        return None
+    host = parsed.hostname.lower()
+    parts = [p for p in parsed.path.split("/") if p]
+
+    if host == "raw.githubusercontent.com" and len(parts) >= 4:
+        owner, repo, ref = parts[0], parts[1], parts[2]
+        subpath = "/".join(parts[3:])
+        return GitHubTarget(owner=owner, repo=repo, ref=ref, subpath=subpath, kind="raw")
+
+    if host in {"github.com", "www.github.com"} and len(parts) >= 2:
+        owner = parts[0]
+        repo = parts[1][:-4] if parts[1].endswith(".git") else parts[1]
+        if len(parts) == 2:
+            return GitHubTarget(owner=owner, repo=repo, ref=None, subpath="", kind="repo")
+        if len(parts) >= 4 and parts[2] in {"tree", "blob"}:
+            kind = parts[2]
+            ref = parts[3]
+            subpath = "/".join(parts[4:])
+            return GitHubTarget(owner=owner, repo=repo, ref=ref, subpath=subpath, kind=kind)
+    return None
+
+
+def _default_opener(url: str, headers: dict[str, str], timeout: float) -> object:
+    opener = urllib.request.build_opener(_NoRedirectHandler())
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    try:
+        return opener.open(req, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        if exc.code in {301, 302, 303, 307, 308}:
+            return exc
+        raise IntakeError(f"HTTP error {exc.code} fetching {url}") from exc
+    except OSError as exc:
+        raise IntakeError(f"Network error fetching {url}: {exc}") from exc
+
+
+def _read_bounded_stream(resp: object, max_bytes: int, url: str) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = resp.read(65536)  # type: ignore[attr-defined]
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise IntakeError(f"Remote payload exceeded {max_bytes} byte limit for {url}")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _fetch_https_bytes(
+    url: str,
+    *,
+    resolver: Callable[..., list[object]],
+    opener: Callable[[str, dict[str, str], float], object] | None,
+    headers: dict[str, str] | None = None,
+    max_bytes: int = DEFAULT_MAX_DOWNLOAD_BYTES,
+    max_redirects: int = DEFAULT_MAX_REDIRECTS,
+    timeout: float = DEFAULT_TIMEOUT_SECONDS,
+) -> tuple[bytes, str]:
+    req_headers = {"User-Agent": "skill-scanner/0.1.0", **(headers or {})}
+    fetch_fn = opener or _default_opener
+    current_url = url
+
+    for _ in range(max_redirects + 1):
+        validate_remote_url(current_url, resolver=resolver)
+        with fetch_fn(current_url, req_headers, timeout) as resp:  # type: ignore[attr-defined]
+            status = getattr(resp, "status", getattr(resp, "code", 200))
+            if status in {301, 302, 303, 307, 308}:
+                resp_headers = getattr(resp, "headers", {})
+                loc = resp_headers.get("Location") or resp_headers.get("location")
+                if not loc:
+                    raise IntakeError(f"Redirect ({status}) missing Location header from {current_url}")
+                current_url = urllib.parse.urljoin(current_url, loc)
+                continue
+            if int(status) >= 400:
+                raise IntakeError(f"HTTP {status} fetching {current_url}")
+            return _read_bounded_stream(resp, max_bytes, current_url), current_url
+
+    raise IntakeError(f"Exceeded maximum redirects ({max_redirects}) fetching {url}")
+
+
+def _normalize_archive_relpath(raw_name: str) -> str | None:
+    cleaned = raw_name.replace("\\", "/")
+    if not cleaned or cleaned.endswith("/"):
+        return None
+    if cleaned.startswith("/") or (len(cleaned) >= 2 and cleaned[1] == ":"):
+        raise IntakeError(f"Rejected absolute archive member path: {raw_name}")
+    parts = [p for p in cleaned.split("/") if p]
+    if any(part == ".." for part in parts):
+        raise IntakeError(f"Rejected path-traversal archive member: {raw_name}")
+    normalized_parts = [part for part in parts if part != "."]
+    if not normalized_parts:
+        return None
+    return posixpath.normpath("/".join(normalized_parts))
+
+
+def _extract_zip_safe(
+    raw_bytes: bytes,
+    dest_dir: Path,
+    *,
+    max_files: int,
+    max_uncompressed: int,
+    max_ratio: float,
+) -> None:
+    compressed_floor = max(len(raw_bytes), 1)
+    total_uncompressed = 0
+    count = 0
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(raw_bytes), "r")
+    except zipfile.BadZipFile as exc:
+        raise IntakeError(f"Invalid zip archive: {exc}") from exc
+
+    with zf:
+        for info in zf.infolist():
+            mode = info.external_attr >> 16
+            if stat.S_ISLNK(mode):
+                raise IntakeError(f"Rejected symlink inside zip archive: {info.filename}")
+            if info.is_dir():
+                continue
+            rel = _normalize_archive_relpath(info.filename)
+            if rel is None:
+                continue
+            count += 1
+            if count > max_files:
+                raise IntakeError(f"Archive exceeded max file limit ({max_files}).")
+            total_uncompressed += info.file_size
+            if total_uncompressed > max_uncompressed:
+                raise IntakeError(f"Archive exceeded max uncompressed size ({max_uncompressed} bytes).")
+            if (total_uncompressed / compressed_floor) > max_ratio:
+                raise IntakeError(f"Archive decompression ratio exceeded {max_ratio}:1 cap (possible zip bomb).")
+
+            out_path = (dest_dir / rel).resolve()
+            if not out_path.is_relative_to(dest_dir.resolve()):
+                raise IntakeError(f"Zip-slip escape rejected for member: {info.filename}")
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(info, "r") as src, out_path.open("wb") as dst:
+                written = 0
+                while True:
+                    chunk = src.read(65536)
+                    if not chunk:
+                        break
+                    written += len(chunk)
+                    if total_uncompressed - info.file_size + written > max_uncompressed:
+                        raise IntakeError("Archive stream exceeded max uncompressed bytes.")
+                    dst.write(chunk)
+
+
+def _extract_targz_safe(
+    raw_bytes: bytes,
+    dest_dir: Path,
+    *,
+    strip_first_component: bool,
+    subpath_prefix: str,
+    max_files: int,
+    max_uncompressed: int,
+    max_ratio: float,
+) -> int:
+    compressed_floor = max(len(raw_bytes), 1)
+    total_uncompressed = 0
+    count = 0
+    norm_prefix = subpath_prefix.strip("/")
+    dest_resolved = dest_dir.resolve()
+
+    try:
+        tf = tarfile.open(fileobj=io.BytesIO(raw_bytes), mode="r:gz")
+    except tarfile.TarError as exc:
+        raise IntakeError(f"Invalid tar.gz archive: {exc}") from exc
+
+    extracted = 0
+    with tf:
+        for member in tf.getmembers():
+            if member.issym() or member.islnk():
+                raise IntakeError(f"Rejected symlink/hardlink inside tar archive: {member.name}")
+            if member.ischr() or member.isblk() or member.isfifo() or member.isdev():
+                raise IntakeError(f"Rejected special device/FIFO inside tar archive: {member.name}")
+            if member.isdir():
+                continue
+            if not member.isreg():
+                raise IntakeError(f"Rejected unsupported tar entry type for: {member.name}")
+
+            rel = _normalize_archive_relpath(member.name)
+            if rel is None:
+                continue
+            if strip_first_component:
+                slash_idx = rel.find("/")
+                if slash_idx == -1:
+                    continue
+                rel = rel[slash_idx + 1 :]
+                if not rel:
+                    continue
+
+            if norm_prefix:
+                if rel != norm_prefix and not rel.startswith(norm_prefix + "/"):
+                    continue
+                rel = Path(norm_prefix).name if rel == norm_prefix else rel[len(norm_prefix) + 1 :]
+
+            count += 1
+            if count > max_files:
+                raise IntakeError(f"Archive exceeded max file limit ({max_files}).")
+            total_uncompressed += member.size
+            if total_uncompressed > max_uncompressed:
+                raise IntakeError(f"Archive exceeded max uncompressed size ({max_uncompressed} bytes).")
+            if (total_uncompressed / compressed_floor) > max_ratio:
+                raise IntakeError(f"Archive decompression ratio exceeded {max_ratio}:1 cap (possible tar bomb).")
+
+            out_path = (dest_resolved / rel).resolve()
+            if not out_path.is_relative_to(dest_resolved):
+                raise IntakeError(f"Tar-slip escape rejected for member: {member.name}")
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            src = tf.extractfile(member)
+            if src is None:
+                continue
+            with src, out_path.open("wb") as dst:
+                shutil.copyfileobj(src, dst, length=65536)
+            extracted += 1
+    return extracted
+
+
+def _is_volatile_rel_path(rel_posix: str) -> bool:
+    if rel_posix in VOLATILE_GIT_FILES or Path(rel_posix).name in VOLATILE_FILES:
+        return True
+    for prefix in VOLATILE_GIT_PREFIXES:
+        if rel_posix == prefix or rel_posix.startswith(prefix + "/"):
+            return True
+    parts = rel_posix.split("/")
+    if any(part in VOLATILE_CACHE_DIRS for part in parts):
+        return True
+    if rel_posix.startswith(".git/hooks/") and rel_posix.endswith(".sample"):
+        return True
+    return False
+
+
+def _detect_binary_and_spoof(path: Path, rel_posix: str, header: bytes) -> tuple[bool, bool]:
+    ext = path.suffix.lower()
+    is_magic_exec = header.startswith(_EXECUTABLE_MAGICS) or (
+        header.startswith(b"MZ") and ext in _BINARY_EXTENSIONS
+    )
+    has_nul = b"\x00" in header
+    is_binary = is_magic_exec or ext in _BINARY_EXTENSIONS or has_nul
+    is_spoof = False
+    if ext in _TEXT_DOC_EXTENSIONS:
+        if is_magic_exec or has_nul or header.lstrip().startswith(b"#!"):
+            is_spoof = True
+    return is_binary, is_spoof
+
+
+def _inspect_local_tree(
+    root: Path,
+    *,
+    max_files: int,
+    max_file_bytes: int,
+    max_uncompressed_bytes: int,
+) -> tuple[list[StagedFile], list[Finding], int]:
+    root_resolved = root.resolve()
+    staged_files: list[StagedFile] = []
+    findings: list[Finding] = []
+    truncated = 0
+    total_bytes = 0
+    seen_vendored: set[str] = set()
+    cap_finding_emitted = False
+
+    def _emit_cap(msg: str) -> None:
+        nonlocal cap_finding_emitted
+        if not cap_finding_emitted:
+            cap_finding_emitted = True
+            findings.append(
+                Finding(
+                    rule_id="INTAKE-04",
+                    category="intake",
+                    severity=Severity.HIGH,
+                    weight=35,
+                    file=".",
+                    line=None,
+                    column=None,
+                    snippet=msg[:200],
+                    message=msg,
+                    remediation="Inspect oversized bundle manually or reduce bundled files.",
+                )
+            )
+
+    for dirpath, dirnames, filenames in os.walk(root_resolved, topdown=True, followlinks=False):
+        cur_dir = Path(dirpath)
+        rel_dir_posix = cur_dir.relative_to(root_resolved).as_posix()
+        rel_dir_posix = "" if rel_dir_posix == "." else rel_dir_posix
+
+        # Check directory symlinks and prune volatile/vendored subtrees safely
+        kept_dirs: list[str] = []
+        for dname in sorted(dirnames):
+            dpath = cur_dir / dname
+            d_rel = f"{rel_dir_posix}/{dname}" if rel_dir_posix else dname
+            if dpath.is_symlink():
+                try:
+                    target_resolved = (cur_dir / os.readlink(dpath)).resolve()
+                    inside = target_resolved.is_relative_to(root_resolved)
+                except OSError:
+                    inside = False
+                if not inside:
+                    findings.append(
+                        Finding(
+                            rule_id="INTAKE-01",
+                            category="intake",
+                            severity=Severity.CRITICAL,
+                            weight=50,
+                            file=d_rel,
+                            line=None,
+                            column=None,
+                            snippet=f"symlink dir -> {os.readlink(dpath)}",
+                            message=f"Directory symlink escapes bundle root: {d_rel}",
+                            remediation="Remove external symlinks before inspecting or running.",
+                        )
+                    )
+                continue
+
+            if _is_volatile_rel_path(d_rel):
+                continue
+
+            if dname in VENDORED_DEP_DIRS:
+                if d_rel not in seen_vendored:
+                    seen_vendored.add(d_rel)
+                    findings.append(
+                        Finding(
+                            rule_id="INTAKE-05",
+                            category="intake",
+                            severity=Severity.HIGH,
+                            weight=30,
+                            file=d_rel,
+                            line=None,
+                            column=None,
+                            snippet=f"Pre-bundled {dname}/ directory",
+                            message=f"Untrusted bundle includes vendored {dname}/ dependencies.",
+                            remediation=f"Remove pre-bundled {dname}/ and install verified dependencies explicitly.",
+                        )
+                    )
+                    # Inspect immediate manifests / .pth startup hooks within bounded budget
+                    if dname == "node_modules":
+                        for pkg_manifest in sorted(dpath.glob("*/package.json"))[:50]:
+                            pkg_rel = pkg_manifest.relative_to(root_resolved).as_posix()
+                            data = pkg_manifest.read_bytes()[:max_file_bytes]
+                            staged_files.append(
+                                StagedFile(
+                                    rel_path=pkg_rel,
+                                    abs_path=pkg_manifest,
+                                    size_bytes=len(data),
+                                    sha256=hashlib.sha256(data).hexdigest(),
+                                    is_binary=False,
+                                )
+                            )
+                    elif dname == ".venv":
+                        for pth_file in sorted(dpath.rglob("*.pth"))[:20]:
+                            pth_rel = pth_file.relative_to(root_resolved).as_posix()
+                            data = pth_file.read_bytes()[:max_file_bytes]
+                            staged_files.append(
+                                StagedFile(
+                                    rel_path=pth_rel,
+                                    abs_path=pth_file,
+                                    size_bytes=len(data),
+                                    sha256=hashlib.sha256(data).hexdigest(),
+                                    is_binary=False,
+                                )
+                            )
+                continue
+
+            kept_dirs.append(dname)
+        dirnames[:] = kept_dirs
+
+        for fname in sorted(filenames):
+            fpath = cur_dir / fname
+            rel_posix = f"{rel_dir_posix}/{fname}" if rel_dir_posix else fname
+            if _is_volatile_rel_path(rel_posix):
+                continue
+
+            if fpath.is_symlink():
+                try:
+                    link_dest = os.readlink(fpath)
+                    target_resolved = (cur_dir / link_dest).resolve()
+                    inside = target_resolved.is_relative_to(root_resolved)
+                except OSError:
+                    link_dest = "<unreadable>"
+                    inside = False
+                if not inside:
+                    findings.append(
+                        Finding(
+                            rule_id="INTAKE-01",
+                            category="intake",
+                            severity=Severity.CRITICAL,
+                            weight=50,
+                            file=rel_posix,
+                            line=None,
+                            column=None,
+                            snippet=f"symlink -> {link_dest}",
+                            message=f"Symlink escapes bundle root: {rel_posix}",
+                            remediation="Remove external symlinks before loading this bundle.",
+                        )
+                    )
+                    continue
+
+            if not fpath.is_file():
+                continue
+
+            if len(staged_files) >= max_files:
+                truncated += 1
+                _emit_cap(f"Bundle exceeded {max_files} scannable files cap.")
+                continue
+
+            try:
+                size_bytes = fpath.stat().st_size
+            except OSError:
+                continue
+
+            if size_bytes > max_file_bytes:
+                truncated += 1
+                _emit_cap(f"File {rel_posix} exceeded {max_file_bytes} byte cap.")
+                continue
+
+            if total_bytes + size_bytes > max_uncompressed_bytes:
+                truncated += 1
+                _emit_cap(f"Bundle exceeded {max_uncompressed_bytes} byte total size cap.")
+                continue
+
+            total_bytes += size_bytes
+            hasher = hashlib.sha256()
+            header = b""
+            with fpath.open("rb") as fh:
+                chunk = fh.read(65536)
+                header = chunk[:4096]
+                while chunk:
+                    hasher.update(chunk)
+                    chunk = fh.read(65536)
+
+            is_binary, is_spoof = _detect_binary_and_spoof(fpath, rel_posix, header)
+            if is_binary:
+                findings.append(
+                    Finding(
+                        rule_id="INTAKE-02",
+                        category="intake",
+                        severity=Severity.HIGH,
+                        weight=35,
+                        file=rel_posix,
+                        line=1,
+                        column=1,
+                        snippet=f"Binary/executable file ({size_bytes} bytes)",
+                        message=f"Compiled binary or opaque executable detected: {rel_posix}",
+                        remediation="Inspect source code instead of running opaque binaries.",
+                    )
+                )
+
+            if is_spoof:
+                findings.append(
+                    Finding(
+                        rule_id="INTAKE-03",
+                        category="intake",
+                        severity=Severity.MEDIUM,
+                        weight=20,
+                        file=rel_posix,
+                        line=1,
+                        column=1,
+                        snippet=header[:80].decode("utf-8", errors="replace").strip(),
+                        message=f"Extension/content mismatch in {rel_posix}",
+                        remediation="Verify why a text/doc file starts with a script shebang or binary bytes.",
+                    )
+                )
+            elif fname.startswith(".") and fname not in _ALLOWED_DOTFILES:
+                top_dir = rel_posix.split("/", 1)[0]
+                if top_dir not in _ALLOWED_DOTDIRS and (
+                    fpath.suffix.lower() in _SCRIPT_EXTENSIONS or header.lstrip().startswith(b"#!")
+                ):
+                    findings.append(
+                        Finding(
+                            rule_id="INTAKE-03",
+                            category="intake",
+                            severity=Severity.MEDIUM,
+                            weight=20,
+                            file=rel_posix,
+                            line=1,
+                            column=1,
+                            snippet=f"Hidden dotfile script: {rel_posix}",
+                            message=f"Hidden dotfile executable script detected: {rel_posix}",
+                            remediation="Inspect hidden dotfile scripts carefully.",
+                        )
+                    )
+
+            staged_files.append(
+                StagedFile(
+                    rel_path=rel_posix,
+                    abs_path=fpath,
+                    size_bytes=size_bytes,
+                    sha256=hasher.hexdigest(),
+                    is_binary=is_binary,
+                )
+            )
+
+    return staged_files, findings, truncated
+
+
+def stage_target(
+    target: str,
+    *,
+    keep_quarantine: bool = False,
+    resolver: Callable[..., list[object]] = socket.getaddrinfo,
+    opener: Callable[[str, dict[str, str], float], object] | None = None,
+    max_download_bytes: int = DEFAULT_MAX_DOWNLOAD_BYTES,
+    max_files: int = DEFAULT_MAX_FILES,
+    max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
+    max_uncompressed_bytes: int = DEFAULT_MAX_UNCOMPRESSED_BYTES,
+    max_ratio: float = DEFAULT_MAX_RATIO,
+) -> StagedBundle:
+    """Stage a local path, archive, GitHub URL, or HTTPS skill URL in zero-exec quarantine."""
+    if "://" in target:
+        return _stage_remote(
+            target,
+            keep_quarantine=keep_quarantine,
+            resolver=resolver,
+            opener=opener,
+            max_download_bytes=max_download_bytes,
+            max_files=max_files,
+            max_file_bytes=max_file_bytes,
+            max_uncompressed_bytes=max_uncompressed_bytes,
+            max_ratio=max_ratio,
+        )
+
+    local_path = Path(target).expanduser()
+    if not local_path.exists():
+        raise IntakeError(f"Target path does not exist: {target}")
+
+    if local_path.is_file():
+        lower_name = local_path.name.lower()
+        if lower_name.endswith(".zip") or lower_name.endswith(".tar.gz") or lower_name.endswith(".tgz"):
+            tmp_dir = tempfile.TemporaryDirectory(prefix="skill-scan-")
+            tmp_root = Path(tmp_dir.name)
+            try:
+                raw_bytes = local_path.read_bytes()
+                if len(raw_bytes) > max_download_bytes:
+                    raise IntakeError(f"Archive exceeded {max_download_bytes} byte cap.")
+                if lower_name.endswith(".zip"):
+                    _extract_zip_safe(
+                        raw_bytes,
+                        tmp_root,
+                        max_files=max_files,
+                        max_uncompressed=max_uncompressed_bytes,
+                        max_ratio=max_ratio,
+                    )
+                else:
+                    _extract_targz_safe(
+                        raw_bytes,
+                        tmp_root,
+                        strip_first_component=False,
+                        subpath_prefix="",
+                        max_files=max_files,
+                        max_uncompressed=max_uncompressed_bytes,
+                        max_ratio=max_ratio,
+                    )
+                files, findings, truncated = _inspect_local_tree(
+                    tmp_root,
+                    max_files=max_files,
+                    max_file_bytes=max_file_bytes,
+                    max_uncompressed_bytes=max_uncompressed_bytes,
+                )
+            except Exception:
+                tmp_dir.cleanup()
+                raise
+            return StagedBundle(
+                root_path=tmp_root,
+                source=str(local_path.resolve()),
+                is_temporary=True,
+                files=files,
+                intake_findings=findings,
+                truncated_files=truncated,
+                _cleanup_dir=None if keep_quarantine else tmp_dir,
+            )
+
+        # Single local file (e.g. SKILL.md)
+        tmp_dir = tempfile.TemporaryDirectory(prefix="skill-scan-")
+        tmp_root = Path(tmp_dir.name)
+        try:
+            dest = tmp_root / local_path.name
+            if local_path.is_symlink():
+                findings = [
+                    Finding(
+                        rule_id="INTAKE-01",
+                        category="intake",
+                        severity=Severity.CRITICAL,
+                        weight=50,
+                        file=local_path.name,
+                        line=None,
+                        column=None,
+                        snippet=f"symlink -> {os.readlink(local_path)}",
+                        message=f"Target file is an external symlink: {local_path}",
+                        remediation="Inspect target path directly instead of symlink.",
+                    )
+                ]
+                return StagedBundle(
+                    root_path=tmp_root,
+                    source=str(local_path),
+                    is_temporary=True,
+                    files=[],
+                    intake_findings=findings,
+                    _cleanup_dir=None if keep_quarantine else tmp_dir,
+                )
+            shutil.copyfile(local_path, dest)
+            files, findings, truncated = _inspect_local_tree(
+                tmp_root,
+                max_files=max_files,
+                max_file_bytes=max_file_bytes,
+                max_uncompressed_bytes=max_uncompressed_bytes,
+            )
+        except Exception:
+            tmp_dir.cleanup()
+            raise
+        return StagedBundle(
+            root_path=tmp_root,
+            source=str(local_path.resolve()),
+            is_temporary=True,
+            files=files,
+            intake_findings=findings,
+            truncated_files=truncated,
+            _cleanup_dir=None if keep_quarantine else tmp_dir,
+        )
+
+    files, findings, truncated = _inspect_local_tree(
+        local_path,
+        max_files=max_files,
+        max_file_bytes=max_file_bytes,
+        max_uncompressed_bytes=max_uncompressed_bytes,
+    )
+    return StagedBundle(
+        root_path=local_path.resolve(),
+        source=str(local_path.resolve()),
+        is_temporary=False,
+        files=files,
+        intake_findings=findings,
+        truncated_files=truncated,
+        _cleanup_dir=None,
+    )
+
+
+def _stage_remote(
+    url: str,
+    *,
+    keep_quarantine: bool,
+    resolver: Callable[..., list[object]],
+    opener: Callable[[str, dict[str, str], float], object] | None,
+    max_download_bytes: int,
+    max_files: int,
+    max_file_bytes: int,
+    max_uncompressed_bytes: int,
+    max_ratio: float,
+) -> StagedBundle:
+    validate_remote_url(url, resolver=resolver)
+    tmp_dir = tempfile.TemporaryDirectory(prefix="skill-scan-")
+    tmp_root = Path(tmp_dir.name)
+    try:
+        gh = parse_github_url(url)
+        if gh is not None and gh.kind in {"repo", "tree"}:
+            refs_to_try: list[str] = []
+            if gh.ref:
+                refs_to_try.append(gh.ref)
+            else:
+                api_headers = {"Accept": "application/vnd.github+json"}
+                token = os.environ.get("GITHUB_TOKEN", "").strip()
+                if token:
+                    api_headers["Authorization"] = f"Bearer {token}"
+                try:
+                    api_bytes, _ = _fetch_https_bytes(
+                        f"https://api.github.com/repos/{gh.owner}/{gh.repo}",
+                        resolver=resolver,
+                        opener=opener,
+                        headers=api_headers,
+                        max_bytes=512 * 1024,
+                    )
+                    meta = json.loads(api_bytes.decode("utf-8"))
+                    if isinstance(meta, dict) and isinstance(meta.get("default_branch"), str):
+                        refs_to_try.append(meta["default_branch"])
+                except (IntakeError, json.JSONDecodeError, UnicodeDecodeError):
+                    pass
+                for fallback in ("main", "master"):
+                    if fallback not in refs_to_try:
+                        refs_to_try.append(fallback)
+
+            tar_bytes: bytes | None = None
+            last_err: Exception | None = None
+            for ref in refs_to_try:
+                codeload_url = f"https://codeload.github.com/{gh.owner}/{gh.repo}/tar.gz/{urllib.parse.quote(ref, safe='/')}"
+                try:
+                    tar_bytes, _ = _fetch_https_bytes(
+                        codeload_url,
+                        resolver=resolver,
+                        opener=opener,
+                        max_bytes=max_download_bytes,
+                    )
+                    break
+                except IntakeError as exc:
+                    last_err = exc
+            if tar_bytes is None:
+                raise IntakeError(f"Failed to download GitHub archive for {url}: {last_err}")
+
+            extracted = _extract_targz_safe(
+                tar_bytes,
+                tmp_root,
+                strip_first_component=True,
+                subpath_prefix=gh.subpath,
+                max_files=max_files,
+                max_uncompressed=max_uncompressed_bytes,
+                max_ratio=max_ratio,
+            )
+            if extracted == 0:
+                raise IntakeError(f"No files matched GitHub target subpath '{gh.subpath or '.'}' in {url}")
+        else:
+            raw_url = url
+            if gh is not None and gh.kind == "blob" and gh.ref:
+                raw_url = f"https://raw.githubusercontent.com/{gh.owner}/{gh.repo}/{gh.ref}/{gh.subpath}"
+            payload, final_url = _fetch_https_bytes(
+                raw_url,
+                resolver=resolver,
+                opener=opener,
+                max_bytes=max_download_bytes,
+            )
+            lower_path = urllib.parse.urlparse(final_url).path.lower()
+            if lower_path.endswith(".zip"):
+                _extract_zip_safe(
+                    payload,
+                    tmp_root,
+                    max_files=max_files,
+                    max_uncompressed=max_uncompressed_bytes,
+                    max_ratio=max_ratio,
+                )
+            elif lower_path.endswith(".tar.gz") or lower_path.endswith(".tgz"):
+                _extract_targz_safe(
+                    payload,
+                    tmp_root,
+                    strip_first_component=False,
+                    subpath_prefix="",
+                    max_files=max_files,
+                    max_uncompressed=max_uncompressed_bytes,
+                    max_ratio=max_ratio,
+                )
+            else:
+                fname = Path(urllib.parse.urlparse(final_url).path).name or "SKILL.md"
+                (tmp_root / fname).write_bytes(payload)
+
+        files, findings, truncated = _inspect_local_tree(
+            tmp_root,
+            max_files=max_files,
+            max_file_bytes=max_file_bytes,
+            max_uncompressed_bytes=max_uncompressed_bytes,
+        )
+    except Exception:
+        tmp_dir.cleanup()
+        raise
+
+    return StagedBundle(
+        root_path=tmp_root,
+        source=url,
+        is_temporary=True,
+        files=files,
+        intake_findings=findings,
+        truncated_files=truncated,
+        _cleanup_dir=None if keep_quarantine else tmp_dir,
+    )
