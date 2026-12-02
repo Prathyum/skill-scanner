@@ -3,7 +3,7 @@
 - **Date:** 2026-12-02
 - **Status:** Approved
 - **Scope:** v1 Offline Static Core + Cross-Harness Integration (v2 Hardened LLM Judge & v3 Docker Canary Sandbox Seams)
-- **Workspace:** `/Users/prathyum/Documents/Projects/Skill Scanner`
+- **Workspace:** `<repo>` (`Skill Scanner`)
 
 ---
 
@@ -70,7 +70,7 @@ External AI agent skills and plugins shared online (`SKILL.md` paired with `scri
 - **Zero-trust hook baseline (Option B):** When the optional `PreToolUse` hook is enabled, trust only Antigravity built-ins (`~/.gemini/antigravity/builtin/`) and `skill-scanner` itself; all other pre-existing installed skills/plugins prompt `force_ask` until scanned or added to `~/.config/skill-scan/policy.json`.
 
 ### Our Calls (Reviewable Design Decisions)
-- **Language & Environment:** Python `3.13` managed inside `/Users/prathyum/Documents/Projects/Skill Scanner/.venv/` via `uv` (`uv sync`). To satisfy the `< 50ms` normal-workspace hook SLA without global package installs, `install-adapter` stamps the resolved absolute `<repo>/.venv/bin/skill-scan` entrypoint into copied Antigravity/Claude Code hook configurations (~37ms cold start), while `adapters/skill/skill-scanner/SKILL.md` stays portable and symlinkable (invoking `skill-scan`, `<repo>/.venv/bin/skill-scan`, or `uv run --directory <repo> skill-scan`).
+- **Language & Environment:** Python `3.13` managed inside `<repo>/.venv/` via `uv` (`uv sync`). To satisfy the `< 50ms` normal-workspace hook SLA without global package installs, `install-adapter` stamps the resolved absolute `<repo>/.venv/bin/skill-scan` entrypoint into copied Antigravity/Claude Code hook configurations (~37ms cold start), while `adapters/skill/skill-scanner/SKILL.md` stays portable and symlinkable (invoking `skill-scan`, `<repo>/.venv/bin/skill-scan`, or `uv run --directory <repo> skill-scan`).
 - **Zero Third-Party Runtime Dependencies in v1:** Implement v1 using 100% Python `3.13` standard library (`ast`, `re`, `json`, `urllib.request`, `ipaddress`, `socket`, `tarfile`, `zipfile`, `hashlib`, `pathlib`, `tempfile`, `argparse`, `shlex`, `unicodedata`, `dataclasses`, `abc`, `unittest`). Eliminates supply-chain risk inside the security tool and guarantees instant offline execution. Include a dedicated, strict minimal YAML frontmatter parser (`frontmatter.py`) handling `key: value`, single/double-quoted strings, `>-` / `|` multiline scalar blocks, lists, and one-level nested maps without arbitrary YAML code/tag instantiation.
 - **Remote Fetch & Archive Safety Bounds (No `git` Subprocess for Untrusted URLs):**
   - **Protocol Restriction:** Only `https://` is permitted for remote URLs (`http://`, `file://`, `ftp://`, `ssh://`, `git://` fail closed with exit `2`).
