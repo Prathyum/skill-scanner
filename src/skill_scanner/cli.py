@@ -9,11 +9,6 @@ from pathlib import Path
 from typing import Literal
 
 from . import __version__
-from .hooks import evaluate_hook
-from .intake import IntakeError
-from .pipeline import scan_target
-from .receipts import ApprovalDeniedError, approve_receipt, verify_bundle_receipt
-from .renderers import render_json, render_markdown, render_sarif, render_text
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -51,6 +46,10 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _run_scan(args: argparse.Namespace) -> int:
+    from .intake import IntakeError
+    from .pipeline import scan_target
+    from .renderers import render_json, render_markdown, render_sarif, render_text
+
     try:
         report = scan_target(
             args.target,
@@ -80,6 +79,9 @@ def _run_scan(args: argparse.Namespace) -> int:
 
 
 def _run_verify(args: argparse.Namespace) -> int:
+    from .intake import IntakeError
+    from .receipts import verify_bundle_receipt
+
     target_path = Path(args.path).expanduser()
     if not target_path.exists():
         print(f"skill-scan error: path does not exist: {args.path}", file=sys.stderr)
@@ -101,6 +103,8 @@ def _run_verify(args: argparse.Namespace) -> int:
 
 
 def _run_approve(args: argparse.Namespace) -> int:
+    from .receipts import ApprovalDeniedError, approve_receipt
+
     try:
         receipt, code = approve_receipt(args.target, force_unsafe=args.force_unsafe)
     except ApprovalDeniedError as exc:
@@ -123,6 +127,8 @@ def _run_approve(args: argparse.Namespace) -> int:
 
 
 def _run_hook_check(args: argparse.Namespace) -> int:
+    from .hooks import evaluate_hook
+
     harness: Literal["antigravity", "claude-code"] = args.harness
     try:
         raw = sys.stdin.read()

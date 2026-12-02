@@ -1,0 +1,5 @@
+{
+  "name": "skill-scanner",
+  "author": "Prathyum",
+  "description": "Zero-execution pre-flight security gate and portable skill scanner for external agent skills and plugins."
+}

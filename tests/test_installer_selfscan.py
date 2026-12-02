@@ -1,0 +1,106 @@
+"""Tests for install-adapter, Option B self-trust, quoted hook paths, and self-scan."""
+
+from __future__ import annotations
+
+import json
+import shlex
+import tempfile
+import unittest
+from pathlib import Path
+
+from skill_scanner.hooks import evaluate_hook, load_policy
+from skill_scanner.installer import install_adapter
+from skill_scanner.models import Verdict
+from skill_scanner.pipeline import scan_target
+from tests.helpers import make_bundle
+
+
+class TestInstallerAndSelfScan(unittest.TestCase):
+    def test_self_scan_portable_wrapper_skill_returns_pass_zero(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        skill_dir = repo_root / "adapters" / "skill" / "skill-scanner"
+        with tempfile.TemporaryDirectory() as tmp:
+            report = scan_target(str(skill_dir), cache_dir=Path(tmp) / "cache")
+            self.assertEqual(report.verdict, Verdict.PASS, report.findings)
+            self.assertEqual(report.exit_code, 0)
+            self.assertEqual(report.score, 0)
+
+    def test_install_adapter_dry_run_makes_no_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            home.mkdir()
+            res = install_adapter(
+                "antigravity-plugin",
+                dry_run=True,
+                home_dir=home,
+                cache_dir=Path(tmp) / "cache",
+                config_dir=Path(tmp) / "config",
+            )
+            self.assertTrue(res["dry_run"])
+            self.assertFalse((home / ".gemini" / "config" / "plugins" / "skill-scanner").exists())
+
+    def test_install_antigravity_plugin_stamps_quoted_bin_and_self_trust_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            cache_dir = Path(tmp) / "cache"
+            config_dir = Path(tmp) / "config"
+            repo_root = Path(__file__).resolve().parent.parent
+
+            # Pre-existing third-party skill MUST remain untrusted under Option B
+            existing_other = make_bundle(
+                home / ".agents" / "skills" / "other-plugin",
+                {"SKILL.md": "---\nname: other\ndescription: existing\n---\n"},
+            )
+
+            res = install_adapter(
+                "antigravity-plugin",
+                home_dir=home,
+                cache_dir=cache_dir,
+                config_dir=config_dir,
+                repo_root=repo_root,
+            )
+            dest = Path(res["destination"])
+            self.assertTrue((dest / "plugin.json").is_file())
+            self.assertTrue((dest / "hooks.json").is_file())
+            self.assertTrue((dest / "skills" / "skill-scanner" / "SKILL.md").is_file())
+
+            hooks_data = json.loads((dest / "hooks.json").read_text(encoding="utf-8"))
+            cmd = hooks_data["skill-scanner-gate"]["PreToolUse"][0]["hooks"][0]["command"]
+            expected_bin = shlex.quote(str((repo_root / ".venv" / "bin" / "skill-scan").resolve()))
+            self.assertIn(expected_bin, cmd)
+
+            # Policy trusts installed skill-scanner, NOT existing_other
+            policy = load_policy(config_dir / "policy.json", home_dir=home)
+            self.assertTrue(any(dest.resolve() == p for p in policy.trusted_paths))
+
+            res_self = evaluate_hook(
+                {"toolCall": {"name": "read_file", "args": {"Path": str(dest / "plugin.json")}}, "cwd": str(home)},
+                harness="antigravity",
+                cache_dir=cache_dir,
+                policy_path=config_dir / "policy.json",
+                home_dir=home,
+            )
+            self.assertEqual(res_self["decision"], "allow")
+
+            res_other = evaluate_hook(
+                {"toolCall": {"name": "read_file", "args": {"Path": str(existing_other / "SKILL.md")}}, "cwd": str(home)},
+                harness="antigravity",
+                cache_dir=cache_dir,
+                policy_path=config_dir / "policy.json",
+                home_dir=home,
+            )
+            self.assertEqual(res_other["decision"], "force_ask")
+
+            # Existing destination requires --force on reinstall
+            with self.assertRaises(FileExistsError):
+                install_adapter(
+                    "antigravity-plugin",
+                    home_dir=home,
+                    cache_dir=cache_dir,
+                    config_dir=config_dir,
+                    repo_root=repo_root,
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

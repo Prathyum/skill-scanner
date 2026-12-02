@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Read|Write|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "<skill-scanner-bin> hook-check --harness claude-code",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
