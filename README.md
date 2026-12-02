@@ -10,6 +10,7 @@
     <img src="https://img.shields.io/badge/Dependencies-0%20Runtime-b83227?style=flat-square" alt="Zero Runtime Dependencies">
     <img src="https://img.shields.io/badge/Output-Text%20%7C%20JSON%20%7C%20SARIF%202.1.0-1f5ea8?style=flat-square" alt="Output Formats">
     <img src="https://img.shields.io/badge/Execution-Offline%20First-4a586e?style=flat-square" alt="Offline First">
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-1a6b47?style=flat-square" alt="License: Apache 2.0"></a>
   </p>
 </div>
 
@@ -168,3 +169,7 @@ Override storage locations with `SKILL_SCAN_CONFIG_DIR` (policy) and `SKILL_SCAN
 uv run python -m unittest discover -s tests -v
 uv run skill-scan scan adapters/skill/skill-scanner --format text --no-receipt
 ```
+
+## License
+
+Licensed under the [Apache License 2.0](LICENSE).
