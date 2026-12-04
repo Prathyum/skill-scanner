@@ -1,0 +1,1355 @@
+/* Skill Scanner Web UI controller (zero inline HTML injection; textContent only) */
+
+(() => {
+  "use strict";
+
+  const THEME_STORAGE_KEY = "skill-scanner-theme";
+  const SEVERITY_ORDER = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"];
+  const VOLATILE_GIT_PREFIXES = [".git/objects/", ".git/logs/", ".git/refs/", ".git/info/"];
+  const VOLATILE_GIT_FILES = new Set([
+    ".git/index",
+    ".git/packed-refs",
+    ".git/FETCH_HEAD",
+    ".git/ORIG_HEAD",
+    ".git/HEAD",
+    ".git/COMMIT_EDITMSG",
+  ]);
+  const VOLATILE_DIRS = new Set(["node_modules", ".venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"]);
+  const VOLATILE_FILES = new Set([".DS_Store"]);
+
+  const state = {
+    health: {
+      scanner_version: "0.1.0",
+      max_upload_bytes: 4 * 1024 * 1024,
+      max_upload_files: 500,
+      vercel: false,
+    },
+    activeSourceTab: "url",
+    stagedUpload: null, // { entries: [{ file, relPath }], totalBytes: number, skippedCount: number, label: string }
+    lastInput: null,    // { mode: "url"|"demo"|"upload", url?: string, demoId?: string, strict: boolean, uploadEntries?: [] }
+    lastScan: null,     // { report, summary, exports }
+    activeSeverity: "ALL",
+    findingsQuery: "",
+    filesQuery: "",
+    scanning: false,
+  };
+
+  const els = {
+    themeToggle: document.getElementById("theme-toggle"),
+    healthPill: document.getElementById("health-pill"),
+    intakeCard: document.getElementById("intake-card"),
+    tabUrl: document.getElementById("tab-url"),
+    tabUpload: document.getElementById("tab-upload"),
+    panelUrl: document.getElementById("panel-url"),
+    panelUpload: document.getElementById("panel-upload"),
+    urlForm: document.getElementById("url-scan-form"),
+    urlInput: document.getElementById("url-input"),
+    urlStrict: document.getElementById("url-strict-checkbox"),
+    urlScanBtn: document.getElementById("url-scan-btn"),
+    dropzone: document.getElementById("upload-dropzone"),
+    pickFolderBtn: document.getElementById("pick-folder-btn"),
+    pickFilesBtn: document.getElementById("pick-files-btn"),
+    folderInput: document.getElementById("folder-input"),
+    fileInput: document.getElementById("file-input"),
+    uploadLimitNote: document.getElementById("upload-limit-note"),
+    stagedBar: document.getElementById("staged-upload-bar"),
+    stagedLabel: document.getElementById("staged-label"),
+    stagedSizeText: document.getElementById("staged-size-text"),
+    uploadQuotaFill: document.getElementById("upload-quota-fill"),
+    stagedSkippedNote: document.getElementById("staged-skipped-note"),
+    uploadStrict: document.getElementById("upload-strict-checkbox"),
+    clearUploadBtn: document.getElementById("clear-upload-btn"),
+    uploadScanBtn: document.getElementById("upload-scan-btn"),
+    intakeError: document.getElementById("intake-error"),
+    intakeErrorTitle: document.getElementById("intake-error-title"),
+    intakeErrorBody: document.getElementById("intake-error-body"),
+    dossier: document.getElementById("report-dossier"),
+    verdictSheet: document.getElementById("verdict-sheet"),
+    verdictStamp: document.getElementById("report-verdict-stamp"),
+    exitBadge: document.getElementById("report-exit-badge"),
+    strictBadge: document.getElementById("report-strict-badge"),
+    reportTitle: document.getElementById("report-title"),
+    reportPurpose: document.getElementById("report-purpose"),
+    scoreValue: document.getElementById("report-score-value"),
+    riskGauge: document.getElementById("risk-gauge"),
+    gaugeNeedle: document.getElementById("gauge-needle"),
+    metaSource: document.getElementById("meta-source"),
+    metaSha: document.getElementById("meta-sha"),
+    copyShaBtn: document.getElementById("copy-sha-btn"),
+    metaFiles: document.getElementById("meta-files"),
+    metaTimestamp: document.getElementById("meta-timestamp"),
+    metaLatency: document.getElementById("meta-latency"),
+    metaVersion: document.getElementById("meta-version"),
+    exportMenu: document.getElementById("export-menu"),
+    exportPrintBtn: document.getElementById("export-print-btn"),
+    exportHtmlBtn: document.getElementById("export-html-btn"),
+    exportMdBtn: document.getElementById("export-md-btn"),
+    copyMdBtn: document.getElementById("copy-md-btn"),
+    exportSarifBtn: document.getElementById("export-sarif-btn"),
+    exportJsonBtn: document.getElementById("export-json-btn"),
+    jumpSanitizeBtn: document.getElementById("jump-sanitize-btn"),
+    telemetryTotal: document.getElementById("telemetry-total-findings"),
+    severityBars: document.getElementById("severity-bars"),
+    categoryPills: document.getElementById("category-pills"),
+    surfaceBar: document.getElementById("surface-bar"),
+    surfacePills: document.getElementById("surface-pills"),
+    capMismatchCount: document.getElementById("cap-mismatch-count"),
+    capDiffTbody: document.getElementById("capability-diff-tbody"),
+    findingsCountLabel: document.getElementById("findings-count-label"),
+    findingsControls: document.getElementById("findings-controls"),
+    severityFilterBar: document.getElementById("severity-filter-bar"),
+    findingsSearch: document.getElementById("findings-search"),
+    findingsContainer: document.getElementById("findings-container"),
+    subtabSanitize: document.getElementById("subtab-sanitize"),
+    subtabFiles: document.getElementById("subtab-files"),
+    subtabBrief: document.getElementById("subtab-brief"),
+    subpanelSanitize: document.getElementById("subpanel-sanitize"),
+    subpanelFiles: document.getElementById("subpanel-files"),
+    subpanelBrief: document.getElementById("subpanel-brief"),
+    filesTabCount: document.getElementById("files-tab-count"),
+    filesSearch: document.getElementById("files-search"),
+    filesTbody: document.getElementById("files-tbody"),
+    sanitizeSkillSelect: document.getElementById("sanitize-skill-select"),
+    sanitizeAllowWarn: document.getElementById("sanitize-allow-warn"),
+    sanitizePreviewBtn: document.getElementById("sanitize-preview-btn"),
+    sanitizeDownloadBtn: document.getElementById("sanitize-download-btn"),
+    sanitizeAlert: document.getElementById("sanitize-alert"),
+    sanitizeAlertTitle: document.getElementById("sanitize-alert-title"),
+    sanitizeAlertBody: document.getElementById("sanitize-alert-body"),
+    sanitizeResult: document.getElementById("sanitize-result"),
+    briefQuestions: document.getElementById("brief-questions"),
+    briefExcerpts: document.getElementById("brief-excerpts"),
+  };
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) {
+      node.className = className;
+    }
+    if (text !== undefined && text !== null) {
+      node.textContent = String(text);
+    }
+    return node;
+  }
+
+  function clearChildren(node) {
+    while (node.firstChild) {
+      node.removeChild(node.firstChild);
+    }
+  }
+
+  function formatBytes(bytes) {
+    if (!Number.isFinite(bytes) || bytes < 1024) {
+      return `${bytes || 0} B`;
+    }
+    const kb = bytes / 1024;
+    if (kb < 1024) {
+      return `${kb.toFixed(1)} KB`;
+    }
+    return `${(kb / 1024).toFixed(2)} MB`;
+  }
+
+  function formatUtcTimestamp(isoStr) {
+    if (!isoStr) {
+      return "—";
+    }
+    const parsed = new Date(isoStr);
+    if (Number.isNaN(parsed.getTime())) {
+      return String(isoStr);
+    }
+    try {
+      const formatted = new Intl.DateTimeFormat("en-US", {
+        timeZone: "UTC",
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      }).format(parsed);
+      return `${formatted} UTC`;
+    } catch {
+      return String(isoStr);
+    }
+  }
+
+  function formatShortSha(sha) {
+    const raw = String(sha || "");
+    if (raw.length <= 24) {
+      return raw;
+    }
+    return `${raw.slice(0, 12)}…${raw.slice(-8)}`;
+  }
+
+  function formatStatusLabel(status) {
+    const lower = String(status || "").toLowerCase();
+    if (!lower) {
+      return "";
+    }
+    return lower.charAt(0).toUpperCase() + lower.slice(1);
+  }
+
+  function safeSlug(text) {
+    const cleaned = String(text || "skill-scan").replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[.-]+|[.-]+$/g, "");
+    return cleaned || "skill-scan";
+  }
+
+  function escapeHtml(text) {
+    return String(text ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function triggerDownload(filename, content, mimeType) {
+    const blob = content instanceof Blob ? content : new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  async function copyWithFeedback(button, text, doneLabel) {
+    const original = button.textContent;
+    try {
+      await navigator.clipboard.writeText(text);
+      button.textContent = doneLabel;
+    } catch {
+      button.textContent = "Copy failed";
+    }
+    setTimeout(() => {
+      button.textContent = original;
+    }, 1400);
+  }
+
+  function closeExportMenu() {
+    if (els.exportMenu) {
+      els.exportMenu.open = false;
+    }
+  }
+
+  function applyTheme(theme) {
+    const normalized = theme === "dark" ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", normalized);
+    els.themeToggle.textContent = normalized === "dark" ? "Light theme" : "Dark theme";
+    els.themeToggle.setAttribute("aria-pressed", normalized === "dark" ? "true" : "false");
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, normalized);
+    } catch {
+      // Ignore storage errors in private contexts
+    }
+  }
+
+  function initTheme() {
+    let saved = null;
+    try {
+      saved = localStorage.getItem(THEME_STORAGE_KEY);
+    } catch {
+      saved = null;
+    }
+    if (saved === "light" || saved === "dark") {
+      applyTheme(saved);
+      return;
+    }
+    const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+    applyTheme(prefersDark ? "dark" : "light");
+  }
+
+  function switchSourceTab(mode) {
+    state.activeSourceTab = mode;
+    const isUrl = mode === "url";
+    els.tabUrl.classList.toggle("is-active", isUrl);
+    els.tabUpload.classList.toggle("is-active", !isUrl);
+    els.tabUrl.setAttribute("aria-selected", String(isUrl));
+    els.tabUpload.setAttribute("aria-selected", String(!isUrl));
+    els.panelUrl.classList.toggle("is-hidden", !isUrl);
+    els.panelUpload.classList.toggle("is-hidden", isUrl);
+    hideError(els.intakeError);
+  }
+
+  function switchSubTab(activeKey) {
+    const map = [
+      ["sanitize", els.subtabSanitize, els.subpanelSanitize],
+      ["files", els.subtabFiles, els.subpanelFiles],
+      ["brief", els.subtabBrief, els.subpanelBrief],
+    ];
+    for (const [key, btn, panel] of map) {
+      const selected = key === activeKey;
+      btn.classList.toggle("is-active", selected);
+      btn.setAttribute("aria-selected", String(selected));
+      panel.classList.toggle("is-hidden", !selected);
+    }
+  }
+
+  function setScanning(active) {
+    state.scanning = active;
+    els.intakeCard.classList.toggle("is-scanning", active);
+    els.urlScanBtn.disabled = active;
+    els.urlScanBtn.textContent = active ? "Scanning…" : "Scan";
+    els.uploadScanBtn.textContent = active ? "Scanning…" : "Scan";
+    if (active) {
+      els.uploadScanBtn.disabled = true;
+    } else if (state.stagedUpload) {
+      const isOver =
+        state.stagedUpload.totalBytes > state.health.max_upload_bytes ||
+        state.stagedUpload.entries.length > state.health.max_upload_files;
+      els.uploadScanBtn.disabled = isOver;
+    } else {
+      els.uploadScanBtn.disabled = false;
+    }
+    for (const btn of document.querySelectorAll(".demo-btn")) {
+      btn.disabled = active;
+    }
+  }
+
+  function showError(banner, titleEl, bodyEl, title, message) {
+    titleEl.textContent = title;
+    bodyEl.textContent = message;
+    banner.classList.remove("is-hidden");
+  }
+
+  function hideError(banner) {
+    banner.classList.add("is-hidden");
+  }
+
+  function shouldSkipClientPath(relPath) {
+    const clean = relPath.replace(/\\/g, "/").replace(/^\/+/, "");
+    if (!clean) {
+      return true;
+    }
+    const parts = clean.split("/");
+    const fileName = parts[parts.length - 1];
+    if (VOLATILE_FILES.has(fileName)) {
+      return true;
+    }
+    // Check directories after optional wrapper root so nested node_modules/.venv/__pycache__ skip safely
+    for (const part of parts.slice(0, -1)) {
+      if (VOLATILE_DIRS.has(part)) {
+        return true;
+      }
+    }
+    // Strip .git/objects, .git/logs, .git/refs, .git/info and volatile git index files while keeping .git/hooks and .git/config
+    const gitIdx = parts.indexOf(".git");
+    if (gitIdx !== -1) {
+      const subGit = parts.slice(gitIdx).join("/");
+      if (VOLATILE_GIT_FILES.has(subGit)) {
+        return true;
+      }
+      if (VOLATILE_GIT_PREFIXES.some((prefix) => subGit.startsWith(prefix))) {
+        return true;
+      }
+      if (subGit.startsWith(".git/hooks/") && subGit.endsWith(".sample")) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function normalizeClientRelPath(file, explicitRelPath) {
+    const raw = explicitRelPath || file.webkitRelativePath || file.name || "file";
+    return raw.replace(/\\/g, "/").replace(/^\/+/, "");
+  }
+
+  function stageClientFiles(rawEntries) {
+    hideError(els.intakeError);
+    const maxBytes = state.health.max_upload_bytes;
+    const maxFiles = state.health.max_upload_files;
+    const kept = [];
+    let skipped = 0;
+    let totalBytes = 0;
+
+    for (const item of rawEntries) {
+      const relPath = normalizeClientRelPath(item.file, item.relPath);
+      if (shouldSkipClientPath(relPath)) {
+        skipped += 1;
+        continue;
+      }
+      kept.push({ file: item.file, relPath });
+      totalBytes += item.file.size || 0;
+    }
+
+    if (kept.length === 0) {
+      state.stagedUpload = null;
+      els.stagedBar.classList.add("is-hidden");
+      showError(
+        els.intakeError,
+        els.intakeErrorTitle,
+        els.intakeErrorBody,
+        "No scannable files found",
+        "All selected entries were cache or object files. Choose a folder containing SKILL.md, scripts, or an archive."
+      );
+      return;
+    }
+
+    const firstSegment = kept[0].relPath.includes("/") ? kept[0].relPath.split("/")[0] : "";
+    const label = kept.length === 1
+      ? kept[0].relPath
+      : (firstSegment ? `${firstSegment}/ (${kept.length} files)` : `${kept.length} files`);
+
+    state.stagedUpload = { entries: kept, totalBytes, skippedCount: skipped, label };
+    renderStagedUpload();
+
+    if (kept.length > maxFiles) {
+      showError(
+        els.intakeError,
+        els.intakeErrorTitle,
+        els.intakeErrorBody,
+        "Too many files selected",
+        `Selected ${kept.length} files, above the ${maxFiles} file limit.`
+      );
+    } else if (totalBytes > maxBytes) {
+      showError(
+        els.intakeError,
+        els.intakeErrorTitle,
+        els.intakeErrorBody,
+        "Upload exceeds limit",
+        `Total staged size is ${formatBytes(totalBytes)}, exceeding the active ${formatBytes(maxBytes)} limit.`
+      );
+    }
+  }
+
+  function renderStagedUpload() {
+    const staged = state.stagedUpload;
+    if (!staged) {
+      els.stagedBar.classList.add("is-hidden");
+      return;
+    }
+    const maxBytes = state.health.max_upload_bytes;
+    const maxFiles = state.health.max_upload_files;
+    const pct = Math.min(100, Math.round((staged.totalBytes / maxBytes) * 100));
+    const isOver = staged.totalBytes > maxBytes || staged.entries.length > maxFiles;
+    const isWarn = !isOver && pct >= 75;
+
+    els.stagedLabel.textContent = staged.label;
+    els.stagedSizeText.textContent = `${formatBytes(staged.totalBytes)} / ${formatBytes(maxBytes)}`;
+    els.uploadQuotaFill.style.width = `${pct}%`;
+    els.uploadQuotaFill.classList.toggle("is-over", isOver);
+    els.uploadQuotaFill.classList.toggle("is-warn", isWarn);
+    els.uploadScanBtn.disabled = isOver || state.scanning;
+    els.stagedSkippedNote.textContent = staged.skippedCount > 0
+      ? `Skipped ${staged.skippedCount} cache or git object files.`
+      : "Ready to scan.";
+    els.stagedBar.classList.remove("is-hidden");
+  }
+
+  async function collectDroppedFiles(dataTransfer) {
+    const items = Array.from(dataTransfer.items || []);
+    const canReadEntries = items.some((item) => typeof item.webkitGetAsEntry === "function");
+    if (!canReadEntries) {
+      return Array.from(dataTransfer.files || []).map((file) => ({
+        file,
+        relPath: file.webkitRelativePath || file.name,
+      }));
+    }
+
+    const collected = [];
+
+    async function readEntry(entry, prefix) {
+      if (!entry) {
+        return;
+      }
+      if (entry.isFile) {
+        const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+        collected.push({ file, relPath: `${prefix}${entry.name}` });
+        return;
+      }
+      if (entry.isDirectory) {
+        const nextPrefix = `${prefix}${entry.name}/`;
+        if (VOLATILE_DIRS.has(entry.name)) {
+          return;
+        }
+        const reader = entry.createReader();
+        while (true) {
+          const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+          if (!batch || batch.length === 0) {
+            break;
+          }
+          for (const child of batch) {
+            await readEntry(child, nextPrefix);
+          }
+        }
+      }
+    }
+
+    for (const item of items) {
+      const entry = item.webkitGetAsEntry ? item.webkitGetAsEntry() : null;
+      if (entry) {
+        await readEntry(entry, "");
+      } else {
+        const file = item.getAsFile ? item.getAsFile() : null;
+        if (file) {
+          collected.push({ file, relPath: file.name });
+        }
+      }
+    }
+    return collected;
+  }
+
+  function buildUploadFormData(entries, extraFields) {
+    const fd = new FormData();
+    for (const item of entries) {
+      fd.append("files", item.file, item.file.name);
+      fd.append("paths", item.relPath);
+    }
+    for (const [key, val] of Object.entries(extraFields || {})) {
+      if (val !== undefined && val !== null) {
+        fd.append(key, String(val));
+      }
+    }
+    return fd;
+  }
+
+  async function parseApiError(response) {
+    let message = `Request failed (${response.status}).`;
+    let title = `Error ${response.status}`;
+    try {
+      const data = await response.json();
+      if (data && typeof data.error === "string") {
+        message = data.error;
+      }
+      if (data && data.code === "rate_limit_exceeded") {
+        title = "Rate limit reached";
+      } else if (data && data.code === "payload_too_large") {
+        title = "Payload too large";
+      } else if (data && data.code === "validation_error") {
+        title = "Invalid target";
+      } else if (data && data.code === "unsafe_skill") {
+        title = "Sanitization refused";
+      }
+    } catch {
+      // Keep default HTTP message
+    }
+    return { title, message };
+  }
+
+  async function executeScanRequest(url, fetchOptions, inputDescriptor) {
+    hideError(els.intakeError);
+    hideError(els.sanitizeAlert);
+    closeExportMenu();
+    setScanning(true);
+    try {
+      const resp = await fetch(url, fetchOptions);
+      if (!resp.ok) {
+        const err = await parseApiError(resp);
+        showError(els.intakeError, els.intakeErrorTitle, els.intakeErrorBody, err.title, err.message);
+        return;
+      }
+      const data = await resp.json();
+      state.lastInput = inputDescriptor;
+      state.lastScan = data;
+      state.activeSeverity = "ALL";
+      state.findingsQuery = "";
+      state.filesQuery = "";
+      els.findingsSearch.value = "";
+      els.filesSearch.value = "";
+      renderDossier(data, inputDescriptor.strict);
+      els.dossier.scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (err) {
+      showError(
+        els.intakeError,
+        els.intakeErrorTitle,
+        els.intakeErrorBody,
+        "Network error",
+        err && err.message ? err.message : "Unable to reach the scanner backend."
+      );
+    } finally {
+      setScanning(false);
+    }
+  }
+
+  function renderDossier(payload, isStrict) {
+    const report = payload.report;
+    const summary = payload.summary;
+    const verdict = String(report.verdict || "PASS");
+    const verdictSlug = verdict.toLowerCase();
+
+    els.dossier.classList.remove("is-hidden");
+
+    els.verdictSheet.className = `verdict-sheet is-${verdictSlug}`;
+    els.verdictStamp.textContent = verdict;
+    els.verdictStamp.className = `verdict-stamp is-${verdictSlug}`;
+    els.exitBadge.textContent = `Exit ${report.exit_code}`;
+    els.strictBadge.classList.toggle("is-hidden", !isStrict);
+
+    const skillName = report.declared_capabilities && report.declared_capabilities.name;
+    els.reportTitle.textContent = skillName ? `${skillName} scan report` : "Scan report";
+    els.reportPurpose.textContent = (report.review_brief && report.review_brief.declared_summary) || "No description in SKILL.md.";
+
+    const score = Number(report.score || 0);
+    els.scoreValue.textContent = String(score);
+    els.gaugeNeedle.style.left = `${Math.max(0, Math.min(100, score))}%`;
+    els.riskGauge.setAttribute("aria-label", `Risk score ${score} out of 100 (${verdict})`);
+
+    els.metaSource.textContent = report.source;
+    els.metaSha.textContent = formatShortSha(report.bundle_sha256);
+    els.metaSha.title = report.bundle_sha256 || "";
+    els.metaFiles.textContent = report.truncated_files
+      ? `${report.file_count} files (${report.truncated_files} skipped)`
+      : `${report.file_count} files`;
+    els.metaTimestamp.textContent = formatUtcTimestamp(report.scanned_at);
+    els.metaTimestamp.title = report.scanned_at || "";
+    els.metaLatency.textContent = `${summary.duration_ms} ms`;
+    els.metaVersion.textContent = `v${report.scanner_version}`;
+
+    renderTelemetry(report, summary);
+    renderCapabilityDiff(report.capability_diff || []);
+    renderSeverityFilterBar(report, summary.severity_counts || {});
+    renderFindingsList();
+    renderFilesTable();
+    renderReviewBrief(report.review_brief || {});
+    configureSanitizePanel(summary.detected_skills || []);
+  }
+
+  function renderTelemetry(report, summary) {
+    const findings = report.findings || [];
+    const sevCounts = summary.severity_counts || {};
+    const catCounts = summary.category_counts || {};
+    const surfCounts = summary.surface_counts || {};
+    const totalFindings = findings.length;
+
+    els.telemetryTotal.textContent = `${totalFindings} finding${totalFindings === 1 ? "" : "s"}`;
+
+    clearChildren(els.severityBars);
+    const maxCount = Math.max(1, ...SEVERITY_ORDER.map((sev) => Number(sevCounts[sev] || 0)));
+    for (const sev of SEVERITY_ORDER) {
+      const count = Number(sevCounts[sev] || 0);
+      const row = el("div", "sev-row");
+      row.appendChild(el("span", "sev-name", sev));
+      const track = el("div", "sev-track");
+      const fill = el("div", `sev-fill sev-${sev}`);
+      fill.style.width = count > 0 ? `${Math.max(6, Math.round((count / maxCount) * 100))}%` : "0%";
+      track.appendChild(fill);
+      row.appendChild(track);
+      row.appendChild(el("span", "sev-num", String(count)));
+      els.severityBars.appendChild(row);
+    }
+
+    clearChildren(els.categoryPills);
+    const catEntries = Object.entries(catCounts).sort((a, b) => b[1] - a[1]);
+    if (catEntries.length === 0) {
+      els.categoryPills.appendChild(el("span", "tag-pill", "None triggered"));
+    } else {
+      for (const [cat, count] of catEntries) {
+        els.categoryPills.appendChild(el("span", "tag-pill", `${cat}: ${count}`));
+      }
+    }
+
+    clearChildren(els.surfaceBar);
+    clearChildren(els.surfacePills);
+    const surfEntries = Object.entries(surfCounts).sort((a, b) => b[1] - a[1]);
+    const totalFiles = surfEntries.reduce((acc, pair) => acc + Number(pair[1] || 0), 0) || 1;
+    for (const [surf, count] of surfEntries) {
+      const seg = el("div", `surface-segment surface-${surf}`);
+      seg.style.width = `${(Number(count) / totalFiles) * 100}%`;
+      seg.title = `${surf}: ${count}`;
+      els.surfaceBar.appendChild(seg);
+      els.surfacePills.appendChild(el("span", "tag-pill", `${surf}: ${count}`));
+    }
+  }
+
+  function renderCapabilityDiff(rows) {
+    clearChildren(els.capDiffTbody);
+    let mismatches = 0;
+    for (const row of rows) {
+      if (row.status === "mismatch") {
+        mismatches += 1;
+      }
+      const tr = el("tr");
+      tr.appendChild(el("td", "", row.dimension));
+      tr.appendChild(el("td", "mono-text cap-val", row.declared));
+      tr.appendChild(el("td", "mono-text cap-val", row.observed));
+      const statusTd = el("td");
+      statusTd.appendChild(el("span", `status-badge status-${row.status}`, formatStatusLabel(row.status)));
+      tr.appendChild(statusTd);
+      els.capDiffTbody.appendChild(tr);
+    }
+    els.capMismatchCount.textContent = `${mismatches} mismatch${mismatches === 1 ? "" : "es"}`;
+  }
+
+  function renderSeverityFilterBar(report, sevCounts) {
+    clearChildren(els.severityFilterBar);
+    const total = (report.findings || []).length;
+    const buttons = [{ key: "ALL", label: `All (${total})` }];
+    for (const sev of SEVERITY_ORDER) {
+      buttons.push({ key: sev, label: `${sev} (${Number(sevCounts[sev] || 0)})` });
+    }
+    for (const item of buttons) {
+      const btn = el("button", `filter-pill${state.activeSeverity === item.key ? " is-active" : ""}`, item.label);
+      btn.type = "button";
+      btn.addEventListener("click", () => {
+        state.activeSeverity = item.key;
+        for (const sibling of els.severityFilterBar.querySelectorAll(".filter-pill")) {
+          sibling.classList.remove("is-active");
+        }
+        btn.classList.add("is-active");
+        renderFindingsList();
+      });
+      els.severityFilterBar.appendChild(btn);
+    }
+  }
+
+  function renderFindingsList() {
+    clearChildren(els.findingsContainer);
+    const report = state.lastScan ? state.lastScan.report : null;
+    if (!report) {
+      return;
+    }
+    const allFindings = report.findings || [];
+    const query = state.findingsQuery.trim().toLowerCase();
+
+    els.findingsControls.classList.toggle("is-hidden", allFindings.length === 0);
+
+    const filtered = allFindings.filter((f) => {
+      if (state.activeSeverity !== "ALL" && f.severity !== state.activeSeverity) {
+        return false;
+      }
+      if (!query) {
+        return true;
+      }
+      const haystack = `${f.rule_id} ${f.category} ${f.file} ${f.message} ${f.snippet} ${f.remediation}`.toLowerCase();
+      return haystack.includes(query);
+    });
+
+    els.findingsCountLabel.textContent = allFindings.length === 0
+      ? "0 findings"
+      : `${filtered.length} of ${allFindings.length} shown`;
+
+    if (allFindings.length === 0) {
+      const cleanCard = el("div", "clean-state-card");
+      cleanCard.appendChild(el("strong", "", "No issues found"));
+      cleanCard.appendChild(
+        el("p", "", `Scanned ${report.file_count} file${report.file_count === 1 ? "" : "s"} in memory. No prompt injection, hidden scripts, secret leaks, or hook tampering turned up.`)
+      );
+      els.findingsContainer.appendChild(cleanCard);
+      return;
+    }
+
+    if (filtered.length === 0) {
+      const emptyCard = el("div", "clean-state-card");
+      emptyCard.appendChild(el("strong", "", "No matching findings"));
+      emptyCard.appendChild(el("p", "", "Clear the search box or pick All to see every finding."));
+      els.findingsContainer.appendChild(emptyCard);
+      return;
+    }
+
+    for (const f of filtered) {
+      const card = el("article", `finding-card sev-${f.severity}`);
+      const meta = el("div", "finding-meta");
+      meta.appendChild(el("span", `sev-pill sev-${f.severity}`, f.severity));
+      meta.appendChild(el("span", "finding-rule", f.rule_id));
+      meta.appendChild(el("span", "tag-pill", f.category));
+      const loc = f.line ? `${f.file}:${f.line}` : f.file;
+      meta.appendChild(el("span", "finding-location", loc));
+      meta.appendChild(el("span", "finding-weight", `+${f.weight} risk pts`));
+      card.appendChild(meta);
+
+      card.appendChild(el("p", "finding-msg", f.message));
+      if (f.snippet) {
+        card.appendChild(el("pre", "finding-snippet", f.snippet));
+      }
+      const remLine = el("p", "finding-remediation");
+      remLine.appendChild(el("strong", "finding-fix-label", "Fix: "));
+      remLine.appendChild(document.createTextNode(String(f.remediation || "")));
+      card.appendChild(remLine);
+      els.findingsContainer.appendChild(card);
+    }
+  }
+
+  function renderFilesTable() {
+    clearChildren(els.filesTbody);
+    const summary = state.lastScan ? state.lastScan.summary : null;
+    if (!summary) {
+      return;
+    }
+    const files = summary.files || [];
+    const perFileFindings = summary.file_finding_counts || {};
+    const q = state.filesQuery.trim().toLowerCase();
+
+    els.filesTabCount.textContent = String(files.length);
+
+    const visible = files.filter((entry) => {
+      if (!q) {
+        return true;
+      }
+      return `${entry.rel_path} ${entry.surface_type}`.toLowerCase().includes(q);
+    });
+
+    if (visible.length === 0) {
+      const tr = el("tr");
+      const td = el("td", "", "No scanned files match that filter.");
+      td.colSpan = 5;
+      tr.appendChild(td);
+      els.filesTbody.appendChild(tr);
+      return;
+    }
+
+    for (const entry of visible) {
+      const tr = el("tr");
+      tr.appendChild(el("td", "mono-text break-word", entry.rel_path));
+      tr.appendChild(el("td", "mono-text", entry.surface_type));
+      tr.appendChild(el("td", "mono-text", formatBytes(Number(entry.size_bytes || 0))));
+
+      const flagCell = el("td");
+      const count = Number(perFileFindings[entry.rel_path] || 0);
+      if (count > 0) {
+        flagCell.appendChild(el("span", "status-badge status-mismatch", `${count} finding${count === 1 ? "" : "s"}`));
+      } else if (entry.is_binary) {
+        flagCell.appendChild(el("span", "tag-pill", "binary"));
+      } else {
+        flagCell.appendChild(el("span", "status-badge status-match", "Clean"));
+      }
+      tr.appendChild(flagCell);
+      tr.appendChild(el("td", "mono-text", String(entry.sha256 || "").slice(0, 14)));
+      els.filesTbody.appendChild(tr);
+    }
+  }
+
+  function renderReviewBrief(brief) {
+    clearChildren(els.briefQuestions);
+    clearChildren(els.briefExcerpts);
+
+    const questions = brief.audit_questions || [];
+    if (questions.length === 0) {
+      els.briefQuestions.appendChild(el("li", "", "No extra review questions for this scan."));
+    } else {
+      for (const q of questions) {
+        els.briefQuestions.appendChild(el("li", "", q));
+      }
+    }
+
+    const excerpts = brief.sanitized_excerpts || [];
+    if (excerpts.length === 0) {
+      els.briefExcerpts.appendChild(el("p", "muted-label", "No SKILL.md or text excerpts found."));
+    } else {
+      for (const item of excerpts) {
+        const card = el("div", "excerpt-card");
+        const header = el("header");
+        header.appendChild(el("span", "", item.file || "SKILL.md"));
+        if (item.notice) {
+          header.appendChild(el("span", "excerpt-notice", item.notice));
+        }
+        card.appendChild(header);
+        card.appendChild(el("pre", "", item.text || item.excerpt || "(empty snippet)"));
+        els.briefExcerpts.appendChild(card);
+      }
+    }
+  }
+
+  function configureSanitizePanel(detectedSkills) {
+    clearChildren(els.sanitizeSkillSelect);
+    hideError(els.sanitizeAlert);
+    els.sanitizeResult.classList.add("is-hidden");
+    clearChildren(els.sanitizeResult);
+
+    if (!detectedSkills || detectedSkills.length === 0) {
+      const opt = el("option", "", "No SKILL.md detected in target");
+      opt.value = "";
+      els.sanitizeSkillSelect.appendChild(opt);
+      els.sanitizeSkillSelect.disabled = true;
+      els.sanitizePreviewBtn.disabled = true;
+      els.sanitizeDownloadBtn.disabled = true;
+      els.jumpSanitizeBtn.classList.add("is-hidden");
+      return;
+    }
+
+    for (const skill of detectedSkills) {
+      const label = skill.subpath && skill.subpath !== "." ? `${skill.slug} (${skill.subpath})` : skill.slug;
+      const opt = el("option", "", label);
+      opt.value = skill.slug;
+      els.sanitizeSkillSelect.appendChild(opt);
+    }
+    els.sanitizeSkillSelect.disabled = false;
+    els.sanitizePreviewBtn.disabled = false;
+    els.sanitizeDownloadBtn.disabled = false;
+    els.jumpSanitizeBtn.classList.remove("is-hidden");
+  }
+
+  async function runSanitizeRequest(dryRun) {
+    const input = state.lastInput;
+    if (!input) {
+      return;
+    }
+    hideError(els.sanitizeAlert);
+    const skillName = els.sanitizeSkillSelect.value || null;
+    const allowWarn = Boolean(els.sanitizeAllowWarn.checked);
+
+    els.sanitizePreviewBtn.disabled = true;
+    els.sanitizeDownloadBtn.disabled = true;
+    const activeBtn = dryRun ? els.sanitizePreviewBtn : els.sanitizeDownloadBtn;
+    const origBtnText = activeBtn.textContent;
+    activeBtn.textContent = dryRun ? "Previewing…" : "Building .zip…";
+
+    try {
+      let resp;
+      if (input.mode === "url") {
+        resp = await fetch("/api/sanitize/url", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            url: input.url,
+            skill_name: skillName,
+            allow_warn: allowWarn,
+            dry_run: dryRun,
+          }),
+        });
+      } else if (input.mode === "demo") {
+        resp = await fetch(`/api/sanitize/demo/${encodeURIComponent(input.demoId)}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            skill_name: skillName,
+            allow_warn: allowWarn,
+            dry_run: dryRun,
+          }),
+        });
+      } else {
+        const fd = buildUploadFormData(input.uploadEntries, {
+          skill_name: skillName || "",
+          allow_warn: allowWarn,
+          dry_run: dryRun,
+        });
+        resp = await fetch("/api/sanitize/upload", {
+          method: "POST",
+          body: fd,
+        });
+      }
+
+      if (!resp.ok) {
+        const err = await parseApiError(resp);
+        showError(els.sanitizeAlert, els.sanitizeAlertTitle, els.sanitizeAlertBody, err.title, err.message);
+        return;
+      }
+
+      if (dryRun) {
+        const manifest = await resp.json();
+        renderSanitizePreview(manifest);
+      } else {
+        const blob = await resp.blob();
+        const headerSkill = resp.headers.get("X-Skill-Scanner-Skill") || skillName || "skill";
+        const postVerdict = resp.headers.get("X-Skill-Scanner-Verdict") || "PASS";
+        const postScore = resp.headers.get("X-Skill-Scanner-Score") || "0";
+        const keptCount = resp.headers.get("X-Skill-Scanner-Kept-Count") || "0";
+        const strippedCount = resp.headers.get("X-Skill-Scanner-Stripped-Count") || "0";
+        triggerDownload(`${safeSlug(headerSkill)}-sanitized.zip`, blob, "application/zip");
+        renderDownloadedBanner(headerSkill, postVerdict, postScore, keptCount, strippedCount);
+      }
+    } catch (err) {
+      showError(
+        els.sanitizeAlert,
+        els.sanitizeAlertTitle,
+        els.sanitizeAlertBody,
+        "Sanitize request failed",
+        err && err.message ? err.message : "Network error while sanitizing bundle."
+      );
+    } finally {
+      activeBtn.textContent = origBtnText;
+      const hasSkills = state.lastScan && state.lastScan.summary && (state.lastScan.summary.detected_skills || []).length > 0;
+      els.sanitizePreviewBtn.disabled = !hasSkills;
+      els.sanitizeDownloadBtn.disabled = !hasSkills;
+    }
+  }
+
+  function renderDownloadedBanner(skillSlug, verdict, score, keptCount, strippedCount) {
+    clearChildren(els.sanitizeResult);
+    const strip = el("div", "sanitize-summary-strip");
+    strip.appendChild(el("span", `verdict-stamp is-${String(verdict).toLowerCase()}`, `ZIP READY: ${verdict}`));
+    strip.appendChild(el("span", "tag-pill", `score ${score}/100`));
+    strip.appendChild(el("span", "tag-pill", `kept ${keptCount} file${keptCount === "1" ? "" : "s"}`));
+    strip.appendChild(el("span", "tag-pill", `stripped ${strippedCount} item${strippedCount === "1" ? "" : "s"}`));
+    els.sanitizeResult.appendChild(strip);
+    els.sanitizeResult.appendChild(
+      el("p", "muted-label", `Saved ${safeSlug(skillSlug)}-sanitized.zip after re-scanning the cleaned files.`)
+    );
+    els.sanitizeResult.classList.remove("is-hidden");
+  }
+
+  function renderSanitizePreview(manifest) {
+    clearChildren(els.sanitizeResult);
+    const strip = el("div", "sanitize-summary-strip");
+    const postVerdict = String(manifest.post_scan_verdict || "PASS");
+    strip.appendChild(el("span", `verdict-stamp is-${postVerdict.toLowerCase()}`, `POST-SCAN: ${postVerdict}`));
+    strip.appendChild(el("span", "tag-pill", `score ${manifest.post_scan_score}/100`));
+    strip.appendChild(el("span", "tag-pill", `skill: ${manifest.skill_name}`));
+    strip.appendChild(el("span", "tag-pill", `removed: ${manifest.stripped_count}`));
+    els.sanitizeResult.appendChild(strip);
+
+    const cols = el("div", "sanitize-columns");
+
+    const keptBox = el("div", "sanitize-box");
+    const keptFiles = manifest.kept_files || [];
+    keptBox.appendChild(el("h4", "", `Kept files (${keptFiles.length})`));
+    const keptList = el("ul", "plain-list");
+    for (const path of keptFiles) {
+      keptList.appendChild(el("li", "mono-text break-word", path));
+    }
+    keptBox.appendChild(keptList);
+
+    const cleanChanges = manifest.sanitized_files || [];
+    if (cleanChanges.length > 0) {
+      keptBox.appendChild(el("h4", "", "Cleaned in Markdown"));
+      const changeList = el("ul", "plain-list");
+      for (const item of cleanChanges) {
+        changeList.appendChild(el("li", "mono-text break-word", `${item.path}: ${(item.actions || []).join(", ")}`));
+      }
+      keptBox.appendChild(changeList);
+    }
+
+    const strippedBox = el("div", "sanitize-box");
+    const strippedItems = manifest.stripped_items || [];
+    strippedBox.appendChild(el("h4", "", `Removed (${strippedItems.length})`));
+    if (strippedItems.length === 0) {
+      strippedBox.appendChild(el("p", "muted-label", "No hooks, binaries, or extra files needed removal."));
+    } else {
+      const strippedList = el("ul", "plain-list");
+      for (const item of strippedItems) {
+        strippedList.appendChild(el("li", "break-word", `${item.path}: ${item.reason}`));
+      }
+      strippedBox.appendChild(strippedList);
+    }
+
+    cols.appendChild(keptBox);
+    cols.appendChild(strippedBox);
+    els.sanitizeResult.appendChild(cols);
+    els.sanitizeResult.classList.remove("is-hidden");
+  }
+
+  function buildStandaloneHtmlReport(payload) {
+    const report = payload.report;
+    const summary = payload.summary;
+    const findings = report.findings || [];
+    const capDiff = report.capability_diff || [];
+    const verdict = escapeHtml(report.verdict);
+    const verdictClass = String(report.verdict || "pass").toLowerCase();
+    const skillName = report.declared_capabilities && report.declared_capabilities.name;
+    const title = escapeHtml(skillName ? `${skillName} scan report` : "Skill Scanner report");
+
+    const capRowsHtml = capDiff
+      .map(
+        (row) =>
+          `<tr><td>${escapeHtml(row.dimension)}</td><td><code>${escapeHtml(row.declared)}</code></td><td><code>${escapeHtml(row.observed)}</code></td><td><span class="pill ${escapeHtml(row.status)}">${escapeHtml(formatStatusLabel(row.status))}</span></td></tr>`
+      )
+      .join("");
+
+    const findingsHtml = findings.length === 0
+      ? `<div class="clean">No issues found across ${escapeHtml(report.file_count)} scanned files.</div>`
+      : findings
+          .map((f) => {
+            const loc = f.line ? `${f.file}:${f.line}` : f.file;
+            const snip = f.snippet ? `<pre>${escapeHtml(f.snippet)}</pre>` : "";
+            const sevClass = escapeHtml(String(f.severity || "INFO").toLowerCase());
+            return `<article class="finding sev-${sevClass}">
+              <div class="fmeta">
+                <span class="sev sev-${sevClass}">${escapeHtml(f.severity)}</span>
+                <code>${escapeHtml(f.rule_id)}</code>
+                <span class="cat">${escapeHtml(f.category)}</span>
+                <span class="loc">${escapeHtml(loc)}</span>
+                <span class="pts">+${escapeHtml(f.weight)} risk pts</span>
+              </div>
+              <p class="msg">${escapeHtml(f.message)}</p>
+              ${snip}
+              <p class="rem"><strong>Fix:</strong> ${escapeHtml(f.remediation)}</p>
+            </article>`;
+          })
+          .join("");
+
+    return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Skill Scanner Report | ${verdict} (${escapeHtml(report.score)}/100)</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; background: #ffffff; color: #0f172a; margin: 0; padding: 2.5rem 1.25rem; line-height: 1.5; }
+  .wrap { max-width: 880px; margin: 0 auto; }
+  .masthead { border: 1px solid #cbd5e1; border-left: 4px solid #cbd5e1; border-radius: 8px; padding: 1.5rem; margin-bottom: 1.5rem; }
+  .masthead.pass { border-left-color: #0e6b47; }
+  .masthead.warn { border-left-color: #9a4d00; }
+  .masthead.block { border-left-color: #b91c1c; }
+  h1 { margin: 0.65rem 0 0.35rem; font-size: 1.5rem; font-weight: 650; letter-spacing: -0.02em; }
+  h2 { margin: 1.75rem 0 0.75rem; font-size: 1rem; font-weight: 650; border-bottom: 1px solid #e2e8f0; padding-bottom: 0.4rem; }
+  .stamp { display: inline-block; font-family: ui-monospace, monospace; font-size: 0.82rem; font-weight: 700; padding: 0.22rem 0.6rem; border-radius: 4px; border: 1px solid currentColor; }
+  .stamp.pass { color: #0e6b47; background: #ecfdf5; border-color: #a7f3d0; }
+  .stamp.warn { color: #9a4d00; background: #fffbeb; border-color: #fde68a; }
+  .stamp.block { color: #b91c1c; background: #fef2f2; border-color: #fecaca; }
+  .score { font-family: ui-monospace, monospace; font-size: 0.9rem; color: #475569; margin-left: 0.5rem; }
+  .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem 1.25rem; margin-top: 1.15rem; padding-top: 1rem; border-top: 1px solid #e2e8f0; font-size: 0.84rem; }
+  .cell { overflow-wrap: anywhere; }
+  .cell-label { display: block; font-size: 0.75rem; color: #64748b; margin-bottom: 0.1rem; }
+  code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
+  th, td { text-align: left; padding: 0.55rem 0.65rem; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
+  th { background: #f6f7f9; color: #475569; font-size: 0.75rem; font-weight: 600; }
+  .pill { font-family: ui-monospace, monospace; font-size: 0.74rem; font-weight: 600; padding: 0.14rem 0.42rem; border-radius: 4px; }
+  .pill.match { color: #0e6b47; background: #ecfdf5; }
+  .pill.confirm { color: #9a4d00; background: #fffbeb; }
+  .pill.mismatch { color: #b91c1c; background: #fef2f2; }
+  .finding { border: 1px solid #e2e8f0; border-left: 3px solid #94a3b8; border-radius: 6px; padding: 1rem 1.1rem; margin-bottom: 0.85rem; }
+  .finding.sev-critical, .finding.sev-high { border-left-color: #b91c1c; }
+  .finding.sev-medium { border-left-color: #9a4d00; }
+  .finding.sev-low { border-left-color: #1d4ed8; }
+  .fmeta { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; font-size: 0.8rem; margin-bottom: 0.5rem; }
+  .sev { font-family: ui-monospace, monospace; font-size: 0.72rem; font-weight: 700; padding: 0.14rem 0.42rem; border-radius: 4px; }
+  .sev.sev-critical, .sev.sev-high { color: #b91c1c; background: #fef2f2; }
+  .sev.sev-medium { color: #9a4d00; background: #fffbeb; }
+  .sev.sev-low { color: #1d4ed8; background: #eff6ff; }
+  .sev.sev-info { color: #475569; background: #f6f7f9; }
+  .cat { font-family: ui-monospace, monospace; font-size: 0.74rem; color: #475569; background: #f6f7f9; border: 1px solid #e2e8f0; padding: 0.12rem 0.42rem; border-radius: 4px; }
+  .loc { font-family: ui-monospace, monospace; color: #1d4ed8; }
+  .pts { margin-left: auto; color: #64748b; font-family: ui-monospace, monospace; font-size: 0.75rem; }
+  .msg { margin: 0 0 0.55rem; font-weight: 500; font-size: 0.92rem; max-width: 72ch; }
+  pre { background: #f6f7f9; border: 1px solid #e2e8f0; padding: 0.65rem 0.85rem; border-radius: 4px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.8rem; margin: 0 0 0.55rem; }
+  .rem { color: #475569; font-size: 0.85rem; margin: 0; max-width: 72ch; }
+  .rem strong { color: #0f172a; }
+  .clean { background: #ecfdf5; border: 1px solid #a7f3d0; color: #0e6b47; padding: 0.9rem 1.05rem; border-radius: 6px; font-weight: 600; font-size: 0.9rem; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="masthead ${escapeHtml(verdictClass)}">
+      <div>
+        <span class="stamp ${escapeHtml(verdictClass)}">${verdict}</span>
+        <span class="score">Risk ${escapeHtml(report.score)}/100 · Exit ${escapeHtml(report.exit_code)}</span>
+      </div>
+      <h1>${title}</h1>
+      <div class="grid">
+        <div class="cell"><span class="cell-label">Source</span><code>${escapeHtml(report.source)}</code></div>
+        <div class="cell"><span class="cell-label">Bundle SHA-256</span><code>${escapeHtml(report.bundle_sha256)}</code></div>
+        <div class="cell"><span class="cell-label">Scanned (UTC)</span><code>${escapeHtml(formatUtcTimestamp(report.scanned_at))}</code></div>
+        <div class="cell"><span class="cell-label">Files / Latency</span><code>${escapeHtml(report.file_count)} files / ${escapeHtml(summary.duration_ms)} ms</code></div>
+      </div>
+    </div>
+    <h2>Findings (${escapeHtml(findings.length)})</h2>
+    ${findingsHtml}
+    <h2>What it claims vs. what it does</h2>
+    <table>
+      <thead><tr><th>Check</th><th>Claimed</th><th>Observed</th><th>Result</th></tr></thead>
+      <tbody>${capRowsHtml}</tbody>
+    </table>
+  </div>
+</body>
+</html>\n`;
+  }
+
+  async function loadHealth() {
+    try {
+      const resp = await fetch("/api/health");
+      if (!resp.ok) {
+        return;
+      }
+      const data = await resp.json();
+      state.health = { ...state.health, ...data };
+      const limitLabel = formatBytes(state.health.max_upload_bytes);
+      els.healthPill.textContent = `v${state.health.scanner_version} · max ${limitLabel}`;
+      els.uploadLimitNote.textContent = `Your browser skips .git/objects, node_modules, .venv, and __pycache__, while keeping .git/hooks and .git/config. Upload limit: ${limitLabel}.`;
+    } catch {
+      els.healthPill.textContent = "Engine offline";
+    }
+  }
+
+  function wireEvents() {
+    els.themeToggle.addEventListener("click", () => {
+      const current = document.documentElement.getAttribute("data-theme");
+      applyTheme(current === "dark" ? "light" : "dark");
+    });
+
+    document.addEventListener("click", (evt) => {
+      if (els.exportMenu && els.exportMenu.open && !els.exportMenu.contains(evt.target)) {
+        closeExportMenu();
+      }
+    });
+
+    document.addEventListener("keydown", (evt) => {
+      if (evt.key === "Escape" && els.exportMenu && els.exportMenu.open) {
+        closeExportMenu();
+      }
+    });
+
+    els.tabUrl.addEventListener("click", () => switchSourceTab("url"));
+    els.tabUpload.addEventListener("click", () => switchSourceTab("upload"));
+
+    els.subtabSanitize.addEventListener("click", () => switchSubTab("sanitize"));
+    els.subtabFiles.addEventListener("click", () => switchSubTab("files"));
+    els.subtabBrief.addEventListener("click", () => switchSubTab("brief"));
+
+    els.urlForm.addEventListener("submit", (evt) => {
+      evt.preventDefault();
+      const url = els.urlInput.value.trim();
+      const strict = Boolean(els.urlStrict.checked);
+      executeScanRequest(
+        "/api/scan/url",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url, strict }),
+        },
+        { mode: "url", url, strict }
+      );
+    });
+
+    for (const chip of document.querySelectorAll("[data-sample-url]")) {
+      chip.addEventListener("click", () => {
+        els.urlInput.value = chip.getAttribute("data-sample-url") || "";
+        els.urlInput.focus();
+      });
+    }
+
+    for (const demoBtn of document.querySelectorAll("[data-demo]")) {
+      demoBtn.addEventListener("click", () => {
+        const demoId = demoBtn.getAttribute("data-demo");
+        const strict = state.activeSourceTab === "upload" ? Boolean(els.uploadStrict.checked) : Boolean(els.urlStrict.checked);
+        const query = strict ? "?strict=true" : "";
+        executeScanRequest(
+          `/api/scan/demo/${encodeURIComponent(demoId)}${query}`,
+          { method: "POST" },
+          { mode: "demo", demoId, strict }
+        );
+      });
+    }
+
+    els.pickFolderBtn.addEventListener("click", () => els.folderInput.click());
+    els.pickFilesBtn.addEventListener("click", () => els.fileInput.click());
+
+    els.folderInput.addEventListener("change", () => {
+      const files = Array.from(els.folderInput.files || []);
+      els.folderInput.value = "";
+      if (files.length > 0) {
+        stageClientFiles(files.map((file) => ({ file, relPath: file.webkitRelativePath || file.name })));
+      }
+    });
+
+    els.fileInput.addEventListener("change", () => {
+      const files = Array.from(els.fileInput.files || []);
+      els.fileInput.value = "";
+      if (files.length > 0) {
+        stageClientFiles(files.map((file) => ({ file, relPath: file.webkitRelativePath || file.name })));
+      }
+    });
+
+    els.dropzone.addEventListener("dragover", (evt) => {
+      evt.preventDefault();
+      els.dropzone.classList.add("is-dragover");
+    });
+
+    els.dropzone.addEventListener("dragleave", () => {
+      els.dropzone.classList.remove("is-dragover");
+    });
+
+    els.dropzone.addEventListener("drop", async (evt) => {
+      evt.preventDefault();
+      els.dropzone.classList.remove("is-dragover");
+      const entries = await collectDroppedFiles(evt.dataTransfer);
+      if (entries.length > 0) {
+        stageClientFiles(entries);
+      }
+    });
+
+    els.clearUploadBtn.addEventListener("click", () => {
+      state.stagedUpload = null;
+      els.stagedBar.classList.add("is-hidden");
+      hideError(els.intakeError);
+    });
+
+    els.uploadScanBtn.addEventListener("click", () => {
+      if (!state.stagedUpload) {
+        return;
+      }
+      const strict = Boolean(els.uploadStrict.checked);
+      const entries = state.stagedUpload.entries;
+      const fd = buildUploadFormData(entries, { strict });
+      executeScanRequest(
+        "/api/scan/upload",
+        { method: "POST", body: fd },
+        { mode: "upload", uploadEntries: entries, strict }
+      );
+    });
+
+    els.findingsSearch.addEventListener("input", () => {
+      state.findingsQuery = els.findingsSearch.value;
+      renderFindingsList();
+    });
+
+    els.filesSearch.addEventListener("input", () => {
+      state.filesQuery = els.filesSearch.value;
+      renderFilesTable();
+    });
+
+    els.copyShaBtn.addEventListener("click", () => {
+      if (state.lastScan) {
+        copyWithFeedback(els.copyShaBtn, state.lastScan.report.bundle_sha256, "Copied");
+      }
+    });
+
+    els.exportPrintBtn.addEventListener("click", () => {
+      closeExportMenu();
+      window.print();
+    });
+
+    els.exportHtmlBtn.addEventListener("click", () => {
+      closeExportMenu();
+      if (!state.lastScan) {
+        return;
+      }
+      const name = safeSlug(state.lastScan.report.declared_capabilities?.name || "skill-scan");
+      triggerDownload(`${name}-scan-report.html`, buildStandaloneHtmlReport(state.lastScan), "text/html;charset=utf-8");
+    });
+
+    els.exportMdBtn.addEventListener("click", () => {
+      closeExportMenu();
+      if (!state.lastScan) {
+        return;
+      }
+      const name = safeSlug(state.lastScan.report.declared_capabilities?.name || "skill-scan");
+      triggerDownload(`${name}-scan-report.md`, state.lastScan.exports.markdown, "text/markdown;charset=utf-8");
+    });
+
+    els.copyMdBtn.addEventListener("click", () => {
+      if (state.lastScan) {
+        copyWithFeedback(els.copyMdBtn, state.lastScan.exports.markdown, "Copied");
+      }
+    });
+
+    els.exportSarifBtn.addEventListener("click", () => {
+      closeExportMenu();
+      if (!state.lastScan) {
+        return;
+      }
+      const name = safeSlug(state.lastScan.report.declared_capabilities?.name || "skill-scan");
+      triggerDownload(
+        `${name}-scan-report.sarif.json`,
+        `${JSON.stringify(state.lastScan.exports.sarif, null, 2)}\n`,
+        "application/sarif+json;charset=utf-8"
+      );
+    });
+
+    els.exportJsonBtn.addEventListener("click", () => {
+      closeExportMenu();
+      if (!state.lastScan) {
+        return;
+      }
+      const name = safeSlug(state.lastScan.report.declared_capabilities?.name || "skill-scan");
+      triggerDownload(
+        `${name}-scan-report.json`,
+        `${JSON.stringify(state.lastScan.report, null, 2)}\n`,
+        "application/json;charset=utf-8"
+      );
+    });
+
+    els.jumpSanitizeBtn.addEventListener("click", () => {
+      switchSubTab("sanitize");
+      els.subpanelSanitize.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+
+    els.sanitizePreviewBtn.addEventListener("click", () => runSanitizeRequest(true));
+    els.sanitizeDownloadBtn.addEventListener("click", () => runSanitizeRequest(false));
+  }
+
+  initTheme();
+  wireEvents();
+  loadHealth();
+})();

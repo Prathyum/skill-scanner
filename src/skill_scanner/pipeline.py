@@ -23,7 +23,7 @@ from .semantic import NullSemanticReviewer, SemanticReviewer
 from .verdict import compute_score, determine_verdict, merge_monotonic_findings
 
 
-def scan_target(
+def scan_target_detailed(
     target: str,
     *,
     write_receipt_file: bool = True,
@@ -34,8 +34,10 @@ def scan_target(
     sandbox_runner: DynamicSandboxRunner | None = None,
     resolver: Callable[..., list[object]] = socket.getaddrinfo,
     opener: Callable[[str, dict[str, str], float], object] | None = None,
-) -> ScanReport:
-    """Execute the full 5-stage quarantined scan pipeline on a target."""
+) -> tuple[ScanReport, list[dict[str, object]], list[dict[str, str]]]:
+    """Execute the full 5-stage scan pipeline and return report, files, and skill candidates."""
+    from .sanitizer import discover_skill_candidates
+
     reviewer = semantic_reviewer or NullSemanticReviewer()
     runner = sandbox_runner or NullSandboxRunner()
 
@@ -81,4 +83,33 @@ def scan_target(
             rec_path = write_receipt(report, cache_dir=cache_dir)
             report.receipt_path = str(rec_path)
 
-        return report
+        file_manifest = [entry.to_dict() for entry in inventory.files]
+        detected_skills = discover_skill_candidates(staged.root_path)
+        return report, file_manifest, detected_skills
+
+
+def scan_target(
+    target: str,
+    *,
+    write_receipt_file: bool = True,
+    strict: bool = False,
+    keep_quarantine: bool = False,
+    cache_dir: Path | None = None,
+    semantic_reviewer: SemanticReviewer | None = None,
+    sandbox_runner: DynamicSandboxRunner | None = None,
+    resolver: Callable[..., list[object]] = socket.getaddrinfo,
+    opener: Callable[[str, dict[str, str], float], object] | None = None,
+) -> ScanReport:
+    """Execute the full 5-stage quarantined scan pipeline on a target."""
+    report, _, _ = scan_target_detailed(
+        target,
+        write_receipt_file=write_receipt_file,
+        strict=strict,
+        keep_quarantine=keep_quarantine,
+        cache_dir=cache_dir,
+        semantic_reviewer=semantic_reviewer,
+        sandbox_runner=sandbox_runner,
+        resolver=resolver,
+        opener=opener,
+    )
+    return report

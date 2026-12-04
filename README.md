@@ -163,6 +163,24 @@ Override storage locations with `SKILL_SCAN_CONFIG_DIR` (policy) and `SKILL_SCAN
 - **v2 (Next):** Hardened, toolless built-in `--llm` judge (Ollama / Gemini API) with invisible-character stripping, randomized nonce delimiters, and monotonic escalation.
 - **v3 (Planned):** Ephemeral `--sandbox docker` canary container (`--network=none`, `--cap-drop=ALL`, seeded fake decoy secrets) to catch container-aware or runtime-obfuscated payloads.
 
+## Web UI (Local & Vercel)
+
+Run the lightweight FastAPI web UI locally (`dependencies = []` in the core CLI remains untouched via the optional `skill-scanner-web` workspace package):
+
+```bash
+# Install web dependencies into the workspace virtualenv
+uv sync --package skill-scanner-web
+
+# Start the local web UI and API (open http://127.0.0.1:8000)
+uv run --package skill-scanner-web uvicorn api.index:app --app-dir web --reload
+```
+
+To deploy publicly on [Vercel](https://vercel.com/) with zero-retention ephemeral scanning:
+
+1. Import this repository into Vercel and set **Root Directory** to `web`.
+2. Keep **Include source files outside of the Root Directory** enabled in Project Build Settings so Vercel resolves the local `skill-scanner` package cleanly.
+3. Optionally set `GITHUB_TOKEN` in Vercel Environment Variables to raise GitHub branch-lookup limits from `60` to `5,000` requests/hour (public uploads are automatically capped at `4 MB` inside Vercel's `4.5 MB` request body ceiling).
+
 ## Verification & Contributing
 
 ```bash

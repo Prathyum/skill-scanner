@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 44" width="44" height="44" role="img" aria-label="skill-scanner icon">
+  <rect width="44" height="44" rx="8" fill="#ffffff"/>
+  <path d="M 14,6 H 30 L 38,14 V 30 L 30,38 H 14 L 6,30 V 14 Z"
+        fill="none" stroke="#0f172a" stroke-width="2.5" stroke-linejoin="miter"/>
+  <path d="M 17.5,17 L 12.5,22 L 17.5,27 M 26.5,17 L 31.5,22 L 26.5,27 M 23.5,14.5 L 20.5,29.5"
+        fill="none" stroke="#0f172a" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

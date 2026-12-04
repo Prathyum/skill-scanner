@@ -1,0 +1,20 @@
+[project]
+name = "skill-scanner-web"
+version = "0.1.0"
+description = "Lightweight FastAPI and static web UI for skill-scanner (local and Vercel)."
+requires-python = ">=3.13"
+dependencies = [
+    "fastapi>=0.115.0,<0.136.0",
+    "python-multipart>=0.0.20",
+    "uvicorn>=0.34.0",
+    "skill-scanner",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+skill-scanner = { workspace = true }
+
+[tool.vercel]
+entrypoint = "api/index.py"

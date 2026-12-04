@@ -127,6 +127,18 @@ def _discover_skill_dirs(bundle_root: Path) -> list[tuple[str, Path]]:
     return deduped
 
 
+def discover_skill_candidates(root_path: Path) -> list[dict[str, str]]:
+    """Return discovered SKILL.md candidate slugs and relative subpaths."""
+    root_resolved = root_path.resolve()
+    return [
+        {
+            "slug": slug,
+            "subpath": path.resolve().relative_to(root_resolved).as_posix(),
+        }
+        for slug, path in _discover_skill_dirs(root_resolved)
+    ]
+
+
 def _default_skill_dest(
     harness: Literal["antigravity", "claude", "codex"],
     skill_slug: str,
@@ -146,6 +158,7 @@ def install_safe(
     allow_warn: bool = False,
     dry_run: bool = False,
     force: bool = False,
+    write_receipt_file: bool = True,
     home_dir: Path | None = None,
     cache_dir: Path | None = None,
     resolver: Callable[..., list[object]] = socket.getaddrinfo,
@@ -333,7 +346,11 @@ def install_safe(
                     shutil.rmtree(dest_dir)
                 dest_dir.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copytree(clean_root, dest_dir)
-                final_report = scan_target(str(dest_dir), cache_dir=cache_dir)
+                final_report = scan_target(
+                    str(dest_dir),
+                    write_receipt_file=write_receipt_file,
+                    cache_dir=cache_dir,
+                )
 
                 return {
                     "status": "installed",
