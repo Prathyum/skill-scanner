@@ -251,6 +251,67 @@ class TestIntakeAndInventory(unittest.TestCase):
                 inv3 = build_inventory(s3)
             self.assertNotEqual(inv1.bundle_sha256, inv3.bundle_sha256)
 
+    def test_github_subpath_ignores_root_symlink_outside_subpath_but_rejects_inside(self) -> None:
+        def build_tar(include_inner_symlink: bool) -> bytes:
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+                root_sym = tarfile.TarInfo(name="cool-skills-main/CLAUDE.md")
+                root_sym.type = tarfile.SYMTYPE
+                root_sym.linkname = "AGENTS.md"
+                tf.addfile(root_sym)
+
+                skill_bytes = b"---\nname: copywriting\ndescription: Clean copywriting.\n---\nWrite clearly.\n"
+                skill_info = tarfile.TarInfo(name="cool-skills-main/skills/copywriting/SKILL.md")
+                skill_info.size = len(skill_bytes)
+                tf.addfile(skill_info, io.BytesIO(skill_bytes))
+
+                if include_inner_symlink:
+                    inner_sym = tarfile.TarInfo(name="cool-skills-main/skills/copywriting/trap")
+                    inner_sym.type = tarfile.SYMTYPE
+                    inner_sym.linkname = "/etc/passwd"
+                    tf.addfile(inner_sym)
+            return buf.getvalue()
+
+        resolver = _fake_resolver_for(
+            {
+                "github.com": "140.82.121.4",
+                "api.github.com": "140.82.121.6",
+                "codeload.github.com": "140.82.121.9",
+            }
+        )
+
+        tar_outside = build_tar(False)
+        tar_inside = build_tar(True)
+
+        def opener_outside(url: str, headers: dict[str, str], timeout: float) -> _FakeResponse:
+            if url == "https://api.github.com/repos/octo/cool-skills":
+                return _FakeResponse(200, json.dumps({"default_branch": "main"}).encode("utf-8"))
+            if url == "https://codeload.github.com/octo/cool-skills/tar.gz/main":
+                return _FakeResponse(200, tar_outside)
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        with stage_target(
+            "https://github.com/octo/cool-skills/tree/main/skills/copywriting",
+            resolver=resolver,
+            opener=opener_outside,
+        ) as staged:
+            inv = build_inventory(staged)
+            self.assertEqual([f.rel_path for f in inv.files], ["SKILL.md"])
+
+        def opener_inside(url: str, headers: dict[str, str], timeout: float) -> _FakeResponse:
+            if url == "https://api.github.com/repos/octo/cool-skills":
+                return _FakeResponse(200, json.dumps({"default_branch": "main"}).encode("utf-8"))
+            if url == "https://codeload.github.com/octo/cool-skills/tar.gz/main":
+                return _FakeResponse(200, tar_inside)
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        with self.assertRaises(IntakeError):
+            stage_target(
+                "https://github.com/octo/cool-skills/tree/main/skills/copywriting",
+                resolver=resolver,
+                opener=opener_inside,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

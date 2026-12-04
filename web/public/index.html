@@ -15,8 +15,8 @@
   <meta name="twitter:title" content="skill-scanner | Scan AI agent skills safely">
   <meta name="twitter:description" content="Audit agent skills for prompt injection, hidden Unicode, hooks, and unsafe scripts, then download a verified clean .zip.">
   <link rel="icon" href="/skill-scanner/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/skill-scanner/styles.css?v=3">
-  <script src="/skill-scanner/app.js?v=3" defer></script>
+  <link rel="stylesheet" href="/skill-scanner/styles.css?v=4">
+  <script src="/skill-scanner/app.js?v=4" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -43,12 +43,12 @@
 
   <main class="page-shell" id="main-content">
     <section class="intro-band" aria-labelledby="hero-heading">
-      <h1 id="hero-heading" class="hero-title">Check agent skills before anything reads or runs them.</h1>
-      <p class="hero-lead">Paste a GitHub URL or drop a folder to inspect it in memory. Git hooks and installers never run, and you can export a stripped, re-scanned .zip.</p>
+      <h1 id="hero-heading" class="hero-title">Inspect AI agent skills before they touch your workspace.</h1>
+      <p class="hero-lead">Paste a GitHub repo or drop a folder to catch hidden prompt injections, silent hooks, and risky scripts in seconds. Strip the dangerous files and download a re-scanned .zip.</p>
       <div class="hero-metrics" id="hero-metrics" aria-label="Platform capabilities">
-        <span class="hero-metric">In-memory quarantine</span>
-        <span class="hero-metric">Static, AST &amp; Unicode checks</span>
-        <span class="hero-metric">Re-verified clean .zip</span>
+        <span class="hero-metric">Free · No sign-up</span>
+        <span class="hero-metric">Runs in memory</span>
+        <span class="hero-metric">Strips risks &amp; exports clean .zip</span>
       </div>
     </section>
 
@@ -72,7 +72,7 @@
               placeholder="https://github.com/owner/repo/tree/main/skills/my-skill…"
               required
             >
-            <button type="submit" class="btn btn-primary" id="url-scan-btn">Scan</button>
+            <button type="submit" class="btn btn-primary" id="url-scan-btn">Scan skill</button>
           </div>
           <div class="form-controls">
             <label class="checkbox-label">
@@ -94,8 +94,8 @@
       <div class="tab-panel is-hidden" id="panel-upload" role="tabpanel" aria-labelledby="tab-upload">
         <div class="dropzone" id="upload-dropzone" tabindex="0" aria-label="Drop a folder, zip, tar.gz archive, or SKILL.md here">
           <div class="dropzone-copy">
-            <p class="dropzone-title">Drop a folder, .zip, .tar.gz, or SKILL.md here</p>
-            <p class="dropzone-sub" id="upload-limit-note">Your browser skips .git/objects, node_modules, .venv, and __pycache__, while keeping .git/hooks and .git/config.</p>
+            <p class="dropzone-title">Drop a skill folder, .zip, .tar.gz, or SKILL.md here</p>
+            <p class="dropzone-sub" id="upload-limit-note">Your browser skips .git/objects, node_modules, .venv, and __pycache__, while keeping .git/hooks and .git/config so nothing suspicious slips past.</p>
           </div>
           <div class="dropzone-actions">
             <button type="button" class="btn btn-secondary" id="pick-folder-btn">Choose folder</button>
@@ -122,7 +122,7 @@
               <span>Strict mode</span>
             </label>
             <button type="button" class="btn btn-quiet" id="clear-upload-btn">Clear</button>
-            <button type="button" class="btn btn-primary" id="upload-scan-btn">Scan</button>
+            <button type="button" class="btn btn-primary" id="upload-scan-btn">Scan skill</button>
           </div>
         </div>
       </div>
@@ -135,21 +135,21 @@
             class="demo-btn demo-pass"
             data-sample-scan-url="https://github.com/multica-ai/andrej-karpathy-skills/tree/main/skills/karpathy-guidelines"
             title="multica-ai/andrej-karpathy-skills (PASS)"
-          >karpathy-guidelines</button>
+          >karpathy-guidelines <span class="demo-tag">PASS</span></button>
           <button
             type="button"
             class="demo-btn demo-warn"
             data-sample-scan-url="https://github.com/anthropics/skills/tree/main/skills/webapp-testing"
             title="anthropics/skills (WARN)"
-          >webapp-testing</button>
+          >webapp-testing <span class="demo-tag">WARN</span></button>
           <button
             type="button"
             class="demo-btn demo-block"
             data-sample-scan-url="https://github.com/obra/superpowers/tree/main"
             title="obra/superpowers (BLOCK)"
-          >superpowers</button>
+          >superpowers <span class="demo-tag">BLOCK</span></button>
         </div>
-        <span class="retention-note">Runs in memory. Nothing is saved to disk.</span>
+        <span class="retention-note">In-memory scan. Files are never saved to disk.</span>
       </div>
 
       <div class="alert-banner is-hidden" id="intake-error" role="alert" aria-live="polite">
@@ -407,24 +407,34 @@
     <section class="how-section" id="how-it-works" aria-labelledby="how-heading">
       <div class="how-head">
         <h2 id="how-heading" class="how-title">How quarantine scanning works</h2>
-        <p class="how-sub">Built for agent ecosystems (Claude Code, Codex CLI, Cursor, Antigravity, Gemini CLI) where reading an untrusted markdown or hook file can steer tool calls.</p>
+        <p class="how-sub">Built for agent workflows (Claude Code, Codex CLI, Cursor, Antigravity, Gemini CLI) where reading one untrusted file can steer tool calls.</p>
       </div>
       <div class="how-grid">
         <article class="how-card">
           <span class="how-step mono-text">01 · ISOLATE</span>
-          <h3>In-memory quarantine</h3>
-          <p>Remote repositories and uploaded archives unpack inside ephemeral storage with symlink, traversal, and host SSRF blocking. Nothing executes during inspection.</p>
+          <h3>Unpack without executing</h3>
+          <p>Remote repos and archives extract in memory with symlink, path-traversal, and SSRF guards. Installers and git hooks never run.</p>
         </article>
         <article class="how-card">
           <span class="how-step mono-text">02 · INSPECT</span>
-          <h3>Static, AST &amp; Unicode checks</h3>
-          <p>Audits Python ASTs, shell pipelines, MCP configs, agent hook files, hidden Unicode tag characters, directive HTML comments, and declared vs. observed capability mismatches.</p>
+          <h3>Catch hidden tricks and drift</h3>
+          <p>Checks Python ASTs, shell commands, .mcp.json servers, hooks.json runners, hidden Unicode tags, and mismatches between SKILL.md claims and code.</p>
         </article>
         <article class="how-card">
-          <span class="how-step mono-text">03 · SANITIZE</span>
-          <h3>Re-verified clean .zip</h3>
-          <p>Strips repo hooks, rules files, unsafe sidecar scripts, and invisible smuggling bytes, then re-runs the full scanner on every kept file before packaging your .zip.</p>
+          <span class="how-step mono-text">03 · CLEAN &amp; EXPORT</span>
+          <h3>Keep only verified skills</h3>
+          <p>Strips unsafe repo hooks, rules files, binaries, and smuggling bytes, then re-scans every kept file before building your .zip.</p>
         </article>
+      </div>
+      <div class="closing-cta-bar">
+        <div class="closing-cta-copy">
+          <h3>Ready to inspect a third-party skill?</h3>
+          <p>Paste any public GitHub skill URL or drop a local folder in memory. No sign-up required.</p>
+        </div>
+        <div class="closing-cta-actions">
+          <a class="btn btn-primary" href="#intake-card">Scan a skill above</a>
+          <a class="btn btn-secondary" href="https://github.com/Prathyum/skill-scanner" target="_blank" rel="noopener noreferrer">Run CLI locally</a>
+        </div>
       </div>
     </section>
   </main>

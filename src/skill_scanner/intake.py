@@ -405,14 +405,8 @@ def _extract_targz_safe(
     extracted = 0
     with tf:
         for member in tf.getmembers():
-            if member.issym() or member.islnk():
-                raise IntakeError(f"Rejected symlink/hardlink inside tar archive: {member.name}")
-            if member.ischr() or member.isblk() or member.isfifo() or member.isdev():
-                raise IntakeError(f"Rejected special device/FIFO inside tar archive: {member.name}")
             if member.isdir():
                 continue
-            if not member.isreg():
-                raise IntakeError(f"Rejected unsupported tar entry type for: {member.name}")
 
             rel = _normalize_archive_relpath(member.name)
             if rel is None:
@@ -429,6 +423,13 @@ def _extract_targz_safe(
                 if rel != norm_prefix and not rel.startswith(norm_prefix + "/"):
                     continue
                 rel = Path(norm_prefix).name if rel == norm_prefix else rel[len(norm_prefix) + 1 :]
+
+            if member.issym() or member.islnk():
+                raise IntakeError(f"Rejected symlink/hardlink inside tar archive: {member.name}")
+            if member.ischr() or member.isblk() or member.isfifo() or member.isdev():
+                raise IntakeError(f"Rejected special device/FIFO inside tar archive: {member.name}")
+            if not member.isreg():
+                raise IntakeError(f"Rejected unsupported tar entry type for: {member.name}")
 
             count += 1
             if count > max_files:

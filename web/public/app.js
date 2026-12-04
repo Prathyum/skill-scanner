@@ -420,8 +420,8 @@
     state.scanning = active;
     els.intakeCard.classList.toggle("is-scanning", active);
     els.urlScanBtn.disabled = active;
-    els.urlScanBtn.textContent = active ? "Scanning…" : "Scan";
-    els.uploadScanBtn.textContent = active ? "Scanning…" : "Scan";
+    els.urlScanBtn.textContent = active ? "Scanning…" : "Scan skill";
+    els.uploadScanBtn.textContent = active ? "Scanning…" : "Scan skill";
     if (active) {
       els.uploadScanBtn.disabled = true;
     } else if (state.stagedUpload) {
@@ -1696,7 +1696,7 @@
       state.health = { ...state.health, ...data };
       const limitLabel = formatBytes(state.health.max_upload_bytes);
       els.healthPill.textContent = `v${state.health.scanner_version} · max ${limitLabel}`;
-      els.uploadLimitNote.textContent = `Your browser skips .git/objects, node_modules, .venv, and __pycache__, while keeping .git/hooks and .git/config. Upload limit: ${limitLabel}.`;
+      els.uploadLimitNote.textContent = `Your browser skips .git/objects, node_modules, .venv, and __pycache__, while keeping .git/hooks and .git/config so nothing suspicious slips past. Upload limit: ${limitLabel}.`;
     } catch {
       els.healthPill.textContent = "Engine offline";
     }

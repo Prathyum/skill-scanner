@@ -358,7 +358,7 @@ select {
 
 /* Intro */
 .intro-band {
-  margin-bottom: 1.5rem;
+  margin-bottom: 1.65rem;
   max-width: 72ch;
 }
 
@@ -643,6 +643,9 @@ select {
 }
 
 .demo-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   padding: 0.3rem 0.65rem;
@@ -654,6 +657,14 @@ select {
   color: var(--ink);
   touch-action: manipulation;
   transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.demo-tag {
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  opacity: 0.88;
 }
 
 .demo-btn:hover:not(:disabled) {
@@ -2001,6 +2012,43 @@ select {
   font-size: 0.86rem;
   line-height: 1.55;
   color: var(--ink-secondary);
+}
+
+.closing-cta-bar {
+  margin-top: 1.25rem;
+  padding: 1.15rem 1.3rem;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--bg);
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+[data-theme="dark"] .closing-cta-bar {
+  box-shadow: 0 2px 14px rgba(0, 0, 0, 0.28);
+}
+
+.closing-cta-copy h3 {
+  margin: 0 0 0.2rem;
+  font-size: 1rem;
+  font-weight: 650;
+}
+
+.closing-cta-copy p {
+  margin: 0;
+  font-size: 0.86rem;
+  color: var(--ink-secondary);
+}
+
+.closing-cta-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  flex-wrap: wrap;
 }
 
 .site-footer {
