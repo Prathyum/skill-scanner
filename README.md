@@ -171,9 +171,9 @@ Override storage directories anytime via `SKILL_SCAN_CONFIG_DIR` (policy) and `S
   </picture>
 </div>
 
-- **v1 (shipped):** Offline static scanner, multi-skill `install-safe` sanitizer, FastAPI + browser workbench, cross-harness adapters, and `PreToolUse` hooks (`SemanticReviewer` and `DynamicSandboxRunner` interfaces are ready).
-- **v2 (next):** Toolless `--llm` reviewer (Ollama / Gemini API) with invisible-character stripping, random nonce delimiters, and monotonic escalation.
-- **v3 (planned):** Ephemeral `--sandbox docker` container (`--network=none`, `--cap-drop=ALL`, decoy secrets) to catch runtime-only payloads.
+- **L1 + L2 · v1 (shipped):** Static quarantine & AST core, multi-skill `install-safe` sanitizer, FastAPI + browser workbench, cross-harness adapters, and `PreToolUse` 7-day SHA-256 receipt gating (`SemanticReviewer` and `DynamicSandboxRunner` interfaces are ready).
+- **L3 · v2 (next):** Toolless `--llm` reviewer (Ollama / Gemini API) with invisible-character stripping, random nonce delimiters, and monotonic escalation.
+- **L4 · v3 (planned):** Ephemeral `--sandbox docker` container (`--network=none`, `--cap-drop=ALL`, decoy secrets) to catch runtime-only payloads.
 
 ## Local web server and Vercel deploy
 
