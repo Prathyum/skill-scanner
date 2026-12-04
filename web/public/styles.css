@@ -1710,8 +1710,33 @@ select {
 }
 
 .cap-val {
-  overflow-wrap: break-word;
+  overflow-wrap: anywhere;
   word-break: normal;
+  font-size: 0.78rem;
+}
+
+.telemetry-grid .data-table {
+  table-layout: fixed;
+}
+
+.telemetry-grid .data-table th:nth-child(1) {
+  width: 21%;
+}
+
+.telemetry-grid .data-table th:nth-child(2) {
+  width: 21%;
+}
+
+.telemetry-grid .data-table th:nth-child(3) {
+  width: 39%;
+}
+
+.telemetry-grid .data-table th:nth-child(4) {
+  width: 19%;
+}
+
+.telemetry-grid .data-table td:first-child {
+  overflow-wrap: break-word;
 }
 
 .data-table th {
@@ -2220,6 +2245,10 @@ select {
   .how-grid,
   .demo-cards {
     grid-template-columns: 1fr;
+  }
+
+  .telemetry-grid .data-table {
+    table-layout: auto;
   }
 
   .header-brand-nav {
