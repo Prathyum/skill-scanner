@@ -4,26 +4,38 @@
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/logo-light.svg">
     <img alt="skill-scanner: scan agent skills before running them" src="docs/assets/logo-light.svg" width="540">
   </picture>
-  <p><strong>Check AI agent skills and plugins before your coding agent reads or runs them.</strong></p>
+  <p><strong>Inspect AI agent skills before they touch your workspace.</strong></p>
   <p>
+    <a href="https://prathyum.com/skill-scanner"><img src="https://img.shields.io/badge/Try%20Live-prathyum.com%2Fskill--scanner-0e6b47?style=flat-square" alt="Try Live at prathyum.com/skill-scanner"></a>
     <img src="https://img.shields.io/badge/Python-3.13%2B-172030?style=flat-square" alt="Python 3.13+">
     <img src="https://img.shields.io/badge/Dependencies-0%20Runtime-b83227?style=flat-square" alt="Zero Runtime Dependencies">
     <img src="https://img.shields.io/badge/Output-Text%20%7C%20JSON%20%7C%20SARIF%202.1.0-1f5ea8?style=flat-square" alt="Output Formats">
-    <img src="https://img.shields.io/badge/Execution-Offline%20First-4a586e?style=flat-square" alt="Offline First">
-    <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-1a6b47?style=flat-square" alt="License: Apache 2.0"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-4a586e?style=flat-square" alt="License: Apache 2.0"></a>
   </p>
+  <p><a href="https://prathyum.com/skill-scanner"><strong>Scan a skill online now</strong></a> (free, no sign-up, runs in memory) or <a href="#quick-start-cli">run the CLI locally</a>.</p>
 </div>
 
 ---
 
-Agent skills (`SKILL.md`, `scripts/`, `hooks.json`, `mcp_config.json`, `rules/`) get the same filesystem, shell, and credential access as your coding harness. `skill-scanner` pulls folders, archives, and GitHub repositories into a temporary directory without running installers or git hooks, checks the files using only the Python `3.13` standard library (`dependencies = []`), strips unsafe sidecars with `install-safe`, and enforces 7-day SHA-256 receipts in `PreToolUse` hooks.
+Third-party agent skills (`SKILL.md`, `scripts/`, `hooks.json`, `.mcp.json`, `rules/`) inherit the same filesystem, shell, and credential access as your coding harness. One hidden Unicode tag block or pre-tool hook can steer tool calls before you see a diff.
 
-## Quick start
+`skill-scanner` unpacks folders, archives, and GitHub URLs inside isolated temporary storage without executing git hooks or installers. It checks prose, Python ASTs, shell commands, JavaScript, and harness configs using only the Python `3.13` standard library (`dependencies = []`), strips risky files with `install-safe`, and guards installed skills with 7-day SHA-256 receipts.
+
+## Try it online at prathyum.com/skill-scanner
+
+Paste any public GitHub skill URL or drop a local folder at **[prathyum.com/skill-scanner](https://prathyum.com/skill-scanner)** to inspect it in seconds:
+
+- **Decision-first dossier:** Risk gauge (`0-100`), interactive severity charts that filter findings on click, declared-vs-observed capability diffs, and collapsible findings sorted `CRITICAL` first.
+- **Selective cleaning & verified `.zip`:** Multi-skill repositories break down findings skill by skill. Pick only clean skills, strip repo-level hooks, stealth rules, `.mcp.json`, and risky sidecars, preview every kept and removed file, and download a re-scanned `.zip`.
+- **Portable exports:** Download Print/PDF summaries, escaped HTML reports, Markdown, SARIF `2.1.0`, or raw JSON.
+- **Zero retention & strict CSP:** Files stay in memory during scanning, nothing writes to server disk, the UI runs with strict Content-Security-Policy and zero `innerHTML`, and browser `sessionStorage` keeps your report across refreshes without cluttering the URL.
+
+## Quick start (CLI)
 
 You need Python `3.13+` and [`uv`](https://docs.astral.sh/uv/).
 
 ```bash
-# 1. Clone and set up the environment
+# 1. Clone and set up the project environment
 git clone https://github.com/Prathyum/skill-scanner.git
 cd skill-scanner
 uv sync --python 3.13
@@ -31,22 +43,22 @@ uv sync --python 3.13
 # 2. Scan a local skill, archive, or GitHub URL
 uv run skill-scan scan https://github.com/owner/repo/tree/main/skills/my-skill
 
-# 3. Preview and install only the cleaned skill files into your harness
+# 3. Preview and install only cleaned skill files into your harness
 uv run skill-scan install-safe https://github.com/owner/repo --harness antigravity --dry-run
 uv run skill-scan install-safe https://github.com/owner/repo --harness antigravity
 ```
 
-You can also run the CLI without cloning (though the harness adapters in `adapters/` need a local clone):
+Prefer running without cloning? Use `uvx` for one-off checks (harness adapters in `adapters/` still require a local clone):
 
 ```bash
-# One-off scan from GitHub via uvx
+# Run a one-off scan straight from GitHub
 uvx --from git+https://github.com/Prathyum/skill-scanner skill-scan scan https://github.com/owner/repo
 
-# Install skill-scan globally from a local clone while keeping adapters linked
+# Or install globally from a local clone while keeping adapters linked
 uv tool install --editable .
 ```
 
-Output on a clean skill:
+Example output on a clean skill:
 
 ```text
 Skill Scanner 0.1.0
@@ -71,21 +83,21 @@ Findings: None
   </picture>
 </div>
 
-1. Intake checks HTTPS URLs with DNS and per-hop redirect SSRF guards (blocking loopback, private, and cloud metadata IPs). It rejects zip-slips and zip-bombs (`15 MB`, `500` files, and `100:1` ratio limits), and flags external symlinks and disguised binaries without running `git clone` or installers.
-2. Inventory indexes every file across docs, code, hooks, MCP configs, and `.git/hooks/` into one `bundle_sha256` hash, skipping volatile git objects and `__pycache__`.
-3. Static analyzers inspect Markdown prose, Python AST (`ast.parse`), shell scripts, fenced shell blocks, JS/TS files, and harness configs without executing any of them.
-4. Capability diff compares `SKILL.md` frontmatter against observed hosts, env vars, hooks, and MCP servers (`CAP-01`), then writes a Unicode-stripped `review_brief`.
-5. Scoring maps findings to `0-100`, picks `PASS` (`0`), `WARN` (`10`), or `BLOCK` (`20`), and stores a 7-day SHA-256 receipt.
+1. **Intake:** Validates HTTPS URLs with DNS and per-hop redirect SSRF guards (blocking loopback, private, and cloud metadata IPs). Enforces zip-slip and zip-bomb caps (`15 MB`, `500` files, `100:1` decompression ratio) and filters GitHub `/tree/<ref>/<subpath>` tarballs to the requested folder before inspecting entries, while rejecting any symlink, hardlink, or disguised binary inside the target bundle without running `git clone` or installers.
+2. **Inventory:** Indexes every file across docs, code, hooks, MCP configs, and `.git/hooks/` into one deterministic `bundle_sha256`, skipping volatile git objects and `__pycache__`.
+3. **Static analyzers:** Inspects Markdown prose, Python AST (`ast.parse`), shell scripts, fenced shell blocks, JavaScript/TypeScript files, `package.json`, and harness configs offline with zero execution.
+4. **Capability diff:** Compares `SKILL.md` frontmatter against observed network hosts, env vars, hooks, and MCP servers (`CAP-01`), then generates a Unicode-stripped `review_brief`.
+5. **Verdict & receipts:** Scores deduplicated findings (`0-100`), assigns `PASS` (`0`), `WARN` (`10`), or `BLOCK` (`20`), and records a 7-day SHA-256 receipt.
 
 ## What it catches
 
-| Attack surface | What it looks for | Rule / guard |
+| Attack surface | What it detects | Rule / guard |
 | --- | --- | --- |
-| Prompt smuggling | `U+E0000` Unicode Tags, bidi overrides, zero-width clusters (preserving RTL/Indic ZWNJ), hidden HTML overrides | Stripped in `review_brief` and `install-safe` (`INJ-01..04`) |
-| Code and shell execution | Python `eval`/`exec` obfuscation, `shell=True`, <code>curl &#124; bash</code>, <code>base64 &#124; sh</code>, unpinned `npx`/`uvx`, JS `eval`/`execSync` | Static AST and syntax checks (`CODE-01..03`, `SH-01..04`, `JS-01`) |
-| Credential leaks | Sensitive paths (`~/.ssh`, `.env`, keychain), Discord/Slack webhooks, high-entropy tokens, full env dumps | Exfil and env access checks (`EXF-01..03`, `CODE-04`) |
-| Harness and git tampering | Antigravity/Claude `hooks.json` overrides, raw MCP commands, `.git/hooks/`, `core.sshCommand`, stealth `rules/` directives | Caught before any tool reads them (`HOOK-01..02`, `MCP-01`, `RULE-01`) |
-| Supply chain and intake | `package.json` install scripts, `.pth` startup hooks, binaries hidden under media extensions, symlink escapes | Fails closed (`PKG-01`, `INTAKE-01..05`, `CAP-01`) |
+| Prompt smuggling | `U+E0000` Unicode Tags, bidi overrides, zero-width smuggling (preserving RTL/Indic ZWNJ), hidden directive HTML comments | Stripped in `review_brief` and `install-safe` (`INJ-01..04`) |
+| Code & shell execution | Python `eval`/`exec` obfuscation, `shell=True`, <code>curl &#124; bash</code>, <code>base64 &#124; sh</code>, unpinned `npx`/`uvx`, JS `eval`/`execSync` | Static AST & syntax checks (`CODE-01..03`, `SH-01..04`, `JS-01`) |
+| Credential leaks | Sensitive paths (`~/.ssh`, `.env`, keychain), Discord/Slack webhooks, high-entropy tokens, full env dumps | Exfil & env checks (`EXF-01..03`, `CODE-04`) |
+| Harness & git tampering | Antigravity/Claude `hooks.json` overrides, raw MCP commands, `.git/hooks/`, `core.sshCommand`, stealth `rules/` directives | Blocked or stripped (`HOOK-01..02`, `MCP-01`, `RULE-01`) |
+| Supply chain & intake | `package.json` install scripts, `.pth` startup hooks, binaries disguised under media extensions, symlink escapes | Fails closed (`PKG-01`, `INTAKE-01..05`, `CAP-01`) |
 
 ## CLI reference and exit codes
 
@@ -95,13 +107,13 @@ Findings: None
 # Scan a local folder, SKILL.md, archive, GitHub URL, or HTTPS URL
 uv run skill-scan scan <target> [--format text|json|markdown|sarif] [--out FILE] [--no-receipt] [--strict]
 
-# Keep one skill folder, drop hooks/rules/risky sidecars, re-scan as PASS, and install
+# Keep one skill folder, strip hooks/rules/risky sidecars, re-scan as PASS, and install
 uv run skill-scan install-safe <target> [--skill NAME] [--harness antigravity|claude|codex] [--dest DIR] [--allow-warn] [--dry-run] [--force]
 
-# Check directory contents against its 7-day SHA-256 receipt
+# Verify directory contents against a 7-day SHA-256 receipt
 uv run skill-scan verify-receipt /path/to/installed-skill
 
-# Approve a WARN receipt (valid 7 days) or override BLOCK (requires an interactive TTY)
+# Approve a WARN receipt (valid 7 days) or override BLOCK (requires interactive TTY)
 uv run skill-scan approve /path/to/installed-skill
 uv run skill-scan approve /path/to/installed-skill --force-unsafe
 ```
@@ -111,13 +123,13 @@ uv run skill-scan approve /path/to/installed-skill --force-unsafe
 | Code | Verdict / status | Behavior |
 | --- | --- | --- |
 | `0` | `PASS` / `verified` | Clean scan (`score < 20`, no `MEDIUM`/`HIGH`/`CRITICAL`) or valid matching receipt. |
-| `10` | `WARN` / `unverified` | Reviewable findings (`score >= 20` or `MEDIUM`/`HIGH`), missing or expired receipt, or changed files. |
+| `10` | `WARN` / `unverified` | Reviewable findings (`score >= 20` or `MEDIUM`/`HIGH`), missing or expired receipt, or modified files. |
 | `20` | `BLOCK` / `blocked` | `CRITICAL` finding or `score >= 70`. Refused by `install-safe` and denied by `PreToolUse` hooks. |
-| `2` | `ERROR` | SSRF block, unsupported URL scheme, archive limit error, bad arguments, or denied approval. |
+| `2` | `ERROR` | SSRF block, unsupported URL scheme, archive limit violation, bad arguments, or denied approval. |
 
 ## Adapters and trust policy
 
-Running `skill-scan` leaves your harness directories alone unless you opt in with `install-adapter`:
+Running `skill-scan` leaves your harness directories untouched until you opt in with `install-adapter`:
 
 ```bash
 uv run skill-scan install-adapter --target antigravity-skill --dry-run
@@ -127,13 +139,13 @@ uv run skill-scan install-adapter --target claude-skill --dry-run
 
 - `antigravity-plugin` writes `plugin.json`, `hooks.json`, and `SKILL.md` to `~/.gemini/config/plugins/skill-scanner`, wiring `PreToolUse` checks that trust only Antigravity built-ins and `skill-scanner` itself.
 - `antigravity-skill` and `claude-skill` install a standalone `SKILL.md` to `~/.agents/skills/skill-scanner` (Antigravity / Codex CLI) or `~/.claude/skills/skill-scanner` (Claude Code / OpenCode).
-- For Claude Code hooks, copy [`adapters/claude-code/hooks.example.json`](adapters/claude-code/hooks.example.json) into your hooks config and replace `<skill-scanner-bin>` with your binary path.
+- For Claude Code hooks, copy [`adapters/claude-code/hooks.example.json`](adapters/claude-code/hooks.example.json) into your hooks config and point `<skill-scanner-bin>` at your binary path.
 
 ### Trust tiers (PreToolUse)
 
-1. Always trusted (`~/.config/skill-scan/policy.json` and built-ins): Built-in Antigravity skills (`~/.gemini/antigravity/builtin/`) and paths listed under `trusted_paths` run without prompts across updates.
-2. Receipt-gated (`PASS` or approved `WARN`): Unlisted skills run while their files match a valid 7-day SHA-256 receipt in `~/.cache/skill-scan/receipts/`. Editing a file or hitting the 7-day mark forces a re-scan.
-3. Blocked (`BLOCK`): Any bundle with a `BLOCK` receipt is denied (exit `20`) until you remove it, strip unsafe sidecars with `install-safe`, add it to `policy.json`, or override it in an interactive terminal (`approve --force-unsafe`).
+1. **Always trusted (`~/.config/skill-scan/policy.json` and built-ins):** Built-in Antigravity skills (`~/.gemini/antigravity/builtin/`) and paths listed under `trusted_paths` pass without prompts across updates.
+2. **Receipt-gated (`PASS` or approved `WARN`):** Unlisted skills run while files match a valid 7-day SHA-256 receipt in `~/.cache/skill-scan/receipts/`. Editing any file or hitting the 7-day limit triggers a re-scan.
+3. **Blocked (`BLOCK`):** Any bundle with a `BLOCK` receipt is denied (exit `20`) until you remove it, strip unsafe sidecars with `install-safe`, add it to `policy.json`, or explicitly override in an interactive terminal (`approve --force-unsafe`).
 
 Example `~/.config/skill-scan/policy.json`:
 
@@ -147,7 +159,7 @@ Example `~/.config/skill-scan/policy.json`:
 }
 ```
 
-You can move storage paths with `SKILL_SCAN_CONFIG_DIR` (policy) and `SKILL_SCAN_CACHE_DIR` (receipts).
+Override storage directories anytime via `SKILL_SCAN_CONFIG_DIR` (policy) and `SKILL_SCAN_CACHE_DIR` (receipts).
 
 ## Roadmap
 
@@ -159,13 +171,13 @@ You can move storage paths with `SKILL_SCAN_CONFIG_DIR` (policy) and `SKILL_SCAN
   </picture>
 </div>
 
-- v1 (shipped): Offline static scanner, `install-safe` cleaner, cross-harness adapters, and `PreToolUse` hooks (`SemanticReviewer` and `DynamicSandboxRunner` interfaces are already in place).
-- v2 (next): Toolless `--llm` reviewer (Ollama / Gemini API) with invisible-character stripping, random nonce delimiters, and monotonic escalation.
-- v3 (planned): Ephemeral `--sandbox docker` container (`--network=none`, `--cap-drop=ALL`, decoy secrets) to catch runtime-only payloads.
+- **v1 (shipped):** Offline static scanner, multi-skill `install-safe` sanitizer, FastAPI + browser workbench, cross-harness adapters, and `PreToolUse` hooks (`SemanticReviewer` and `DynamicSandboxRunner` interfaces are ready).
+- **v2 (next):** Toolless `--llm` reviewer (Ollama / Gemini API) with invisible-character stripping, random nonce delimiters, and monotonic escalation.
+- **v3 (planned):** Ephemeral `--sandbox docker` container (`--network=none`, `--cap-drop=ALL`, decoy secrets) to catch runtime-only payloads.
 
-## Web UI (local and Vercel)
+## Local web server and Vercel deploy
 
-You can use the hosted scanner at [prathyum.com/skill-scanner](https://prathyum.com/skill-scanner) or run the FastAPI web app locally (`dependencies = []` in the core package stays untouched via the `skill-scanner-web` workspace package):
+The `web/` workspace package (`skill-scanner-web`) runs FastAPI on top of the core scanner while keeping zero third-party dependencies in the core package:
 
 ```bash
 # Install web dependencies into the workspace virtualenv
@@ -177,9 +189,9 @@ uv run --package skill-scanner-web uvicorn api.index:app --app-dir web --reload
 
 To deploy your own copy on [Vercel](https://vercel.com/):
 
-1. Import this repository into Vercel and set **Root Directory** to `web`.
-2. Turn on **Include source files outside of the Root Directory** in Project Build Settings so Vercel can resolve the local `skill-scanner` package.
-3. Set `GITHUB_TOKEN` in Vercel Environment Variables if you want GitHub branch lookups raised from `60` to `5,000` requests/hour (public uploads are capped at `4 MB` to stay under Vercel's `4.5 MB` request limit).
+1. Import this repository and set **Root Directory** to `web`.
+2. Enable **Include source files outside of the Root Directory** so Vercel can resolve the root `skill-scanner` package.
+3. Optionally set `GITHUB_TOKEN` in Environment Variables to raise GitHub API limits from `60` to `5,000` requests/hour (public web uploads cap at `4 MB` to stay under Vercel's `4.5 MB` request body limit).
 
 ## Verification and contributing
 

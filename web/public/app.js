@@ -334,23 +334,17 @@
     }
   }
 
-  function updateUrlForScan(inputDescriptor) {
+  function cleanUrlParams() {
     if (!window.history || typeof window.history.replaceState !== "function") {
       return;
     }
     try {
       const urlObj = new URL(window.location.href);
-      if (inputDescriptor && inputDescriptor.mode === "url" && inputDescriptor.url) {
-        urlObj.searchParams.set("url", inputDescriptor.url);
-        if (inputDescriptor.strict) {
-          urlObj.searchParams.set("strict", "1");
-        } else {
-          urlObj.searchParams.delete("strict");
-        }
-      } else {
-        urlObj.searchParams.delete("url");
-        urlObj.searchParams.delete("strict");
+      if (!urlObj.searchParams.has("url") && !urlObj.searchParams.has("strict")) {
+        return;
       }
+      urlObj.searchParams.delete("url");
+      urlObj.searchParams.delete("strict");
       window.history.replaceState(null, "", urlObj.toString());
     } catch {
       // Ignore history API issues
@@ -361,6 +355,9 @@
     const params = new URLSearchParams(window.location.search);
     const paramUrl = (params.get("url") || "").trim();
     const paramStrict = params.get("strict") === "1" || params.get("strict") === "true";
+    if (paramUrl || params.has("strict")) {
+      cleanUrlParams();
+    }
 
     let cached = null;
     try {
@@ -685,7 +682,7 @@
       els.findingsSearch.value = "";
       els.filesSearch.value = "";
       renderDossier(data, inputDescriptor.strict);
-      updateUrlForScan(inputDescriptor);
+      cleanUrlParams();
       saveSessionState();
       els.dossier.scrollIntoView({ behavior: "smooth", block: "start" });
     } catch (err) {
