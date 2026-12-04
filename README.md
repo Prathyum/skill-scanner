@@ -2,7 +2,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/logo-light.svg">
-    <img alt="skill-scanner: scan agent skills before running them" src="docs/assets/logo-light.svg" width="540">
+    <img alt="skill-scanner: scan agent skills before running them" src="docs/assets/logo-light.svg" width="340">
   </picture>
   <p><strong>Inspect AI agent skills before they touch your workspace.</strong></p>
   <p>
