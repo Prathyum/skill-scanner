@@ -60,12 +60,14 @@ class ScanUrlRequest(BaseModel):
 class SanitizeUrlRequest(BaseModel):
     url: str
     skill_name: str | None = None
+    skill_names: list[str] | None = None
     allow_warn: bool = False
     dry_run: bool = False
 
 
 class SanitizeDemoRequest(BaseModel):
     skill_name: str | None = None
+    skill_names: list[str] | None = None
     allow_warn: bool = False
     dry_run: bool = False
 
@@ -269,6 +271,7 @@ async def sanitize_url(request: Request, payload: SanitizeUrlRequest) -> Respons
         clean_url,
         display_source=clean_url,
         skill_name=payload.skill_name,
+        skill_names=payload.skill_names,
         allow_warn=payload.allow_warn,
         dry_run=payload.dry_run,
         resolver=resolver,
@@ -283,6 +286,7 @@ async def sanitize_upload(
     files: list[UploadFile] = File(...),
     paths: list[str] | None = Form(default=None),
     skill_name: str | None = Form(default=None),
+    skill_names: list[str] | None = Form(default=None),
     allow_warn: bool = Form(default=False),
     dry_run: bool = Form(default=False),
 ) -> Response:
@@ -299,6 +303,7 @@ async def sanitize_upload(
             str(target_path),
             display_source=display_source,
             skill_name=skill_name,
+            skill_names=skill_names,
             allow_warn=allow_warn,
             dry_run=dry_run,
         )
@@ -322,6 +327,7 @@ async def sanitize_demo(
             str(target_path),
             display_source=display_source,
             skill_name=opts.skill_name,
+            skill_names=opts.skill_names,
             allow_warn=opts.allow_warn,
             dry_run=opts.dry_run,
         )

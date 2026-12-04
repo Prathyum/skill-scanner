@@ -32,6 +32,8 @@
     lastScan: null,     // { report, summary, exports }
     activeSeverity: "ALL",
     findingsQuery: "",
+    findingsScope: null, // null or { label: string, mode: "subpath"|"repo", subpath?: string }
+    selectedSkills: new Set(),
     filesQuery: "",
     scanning: false,
   };
@@ -90,6 +92,16 @@
     exportSarifBtn: document.getElementById("export-sarif-btn"),
     exportJsonBtn: document.getElementById("export-json-btn"),
     jumpSanitizeBtn: document.getElementById("jump-sanitize-btn"),
+    skillsSection: document.getElementById("skills-section"),
+    skillsSummaryLabel: document.getElementById("skills-summary-label"),
+    skillsSelectCleanBtn: document.getElementById("skills-select-clean-btn"),
+    skillsSelectAllBtn: document.getElementById("skills-select-all-btn"),
+    skillsPreviewZipBtn: document.getElementById("skills-preview-zip-btn"),
+    skillsDownloadZipBtn: document.getElementById("skills-download-zip-btn"),
+    skillsRepoBar: document.getElementById("skills-repo-bar"),
+    skillsRepoNote: document.getElementById("skills-repo-note"),
+    filterRepoFindingsBtn: document.getElementById("filter-repo-findings-btn"),
+    skillsGrid: document.getElementById("skills-grid"),
     telemetryTotal: document.getElementById("telemetry-total-findings"),
     severityBars: document.getElementById("severity-bars"),
     categoryPills: document.getElementById("category-pills"),
@@ -101,6 +113,9 @@
     findingsControls: document.getElementById("findings-controls"),
     severityFilterBar: document.getElementById("severity-filter-bar"),
     findingsSearch: document.getElementById("findings-search"),
+    findingsScopeBar: document.getElementById("findings-scope-bar"),
+    findingsScopeLabel: document.getElementById("findings-scope-label"),
+    findingsScopeClearBtn: document.getElementById("findings-scope-clear-btn"),
     findingsContainer: document.getElementById("findings-container"),
     subtabSanitize: document.getElementById("subtab-sanitize"),
     subtabFiles: document.getElementById("subtab-files"),
@@ -500,7 +515,13 @@
       fd.append("paths", item.relPath);
     }
     for (const [key, val] of Object.entries(extraFields || {})) {
-      if (val !== undefined && val !== null) {
+      if (Array.isArray(val)) {
+        for (const item of val) {
+          if (item !== undefined && item !== null) {
+            fd.append(key, String(item));
+          }
+        }
+      } else if (val !== undefined && val !== null) {
         fd.append(key, String(val));
       }
     }
@@ -547,6 +568,7 @@
       state.lastScan = data;
       state.activeSeverity = "ALL";
       state.findingsQuery = "";
+      state.findingsScope = null;
       state.filesQuery = "";
       els.findingsSearch.value = "";
       els.filesSearch.value = "";
@@ -565,11 +587,44 @@
     }
   }
 
+  function fileMatchesSubpath(filePath, subpath) {
+    if (!subpath || subpath === ".") {
+      return true;
+    }
+    return filePath === subpath || filePath.startsWith(`${subpath}/`);
+  }
+
+  function deriveRepoDisplayName(source) {
+    const raw = String(source || "").trim();
+    if (raw.includes("github.com/")) {
+      const parts = raw.split("github.com/")[1].split("/").filter(Boolean);
+      if (parts.length >= 2) {
+        return parts[1];
+      }
+    }
+    if (raw.startsWith("upload:")) {
+      return raw.replace(/^upload:\s*/, "").split(/[ (/]/)[0] || "Bundle";
+    }
+    return "Skill bundle";
+  }
+
+  function formatNameList(names) {
+    if (names.length === 0) {
+      return "";
+    }
+    if (names.length <= 3) {
+      return names.join(", ");
+    }
+    return `${names.slice(0, 3).join(", ")} +${names.length - 3} more`;
+  }
+
   function renderDossier(payload, isStrict) {
     const report = payload.report;
     const summary = payload.summary;
     const verdict = String(report.verdict || "PASS");
     const verdictSlug = verdict.toLowerCase();
+    const detectedSkills = summary.detected_skills || [];
+    const repoLevelCount = Number(summary.repo_level_finding_count || 0);
 
     els.dossier.classList.remove("is-hidden");
 
@@ -579,9 +634,27 @@
     els.exitBadge.textContent = `Exit ${report.exit_code}`;
     els.strictBadge.classList.toggle("is-hidden", !isStrict);
 
-    const skillName = report.declared_capabilities && report.declared_capabilities.name;
-    els.reportTitle.textContent = skillName ? `${skillName} scan report` : "Scan report";
-    els.reportPurpose.textContent = (report.review_brief && report.review_brief.declared_summary) || "No description in SKILL.md.";
+    if (detectedSkills.length > 1) {
+      const bundleName = deriveRepoDisplayName(report.source);
+      const zeroFindingSkills = detectedSkills.filter((s) => Number(s.finding_count || 0) === 0);
+      const flaggedSkills = detectedSkills.filter((s) => Number(s.finding_count || 0) > 0);
+      els.reportTitle.textContent = `${bundleName} (${detectedSkills.length} skills)`;
+
+      const parts = [];
+      parts.push(`${zeroFindingSkills.length} clean skill${zeroFindingSkills.length === 1 ? "" : "s"}`);
+      if (flaggedSkills.length > 0) {
+        const flaggedNames = formatNameList(flaggedSkills.map((s) => s.slug));
+        parts.push(`${flaggedSkills.length} skill${flaggedSkills.length === 1 ? "" : "s"} with findings (${flaggedNames})`);
+      }
+      if (repoLevelCount > 0) {
+        parts.push(`${repoLevelCount} repo-level finding${repoLevelCount === 1 ? "" : "s"} outside skill folders`);
+      }
+      els.reportPurpose.textContent = `${parts.join(", ")}. You can clean and download just the skills you select below.`;
+    } else {
+      const skillName = report.declared_capabilities && report.declared_capabilities.name;
+      els.reportTitle.textContent = skillName ? `${skillName} scan report` : "Scan report";
+      els.reportPurpose.textContent = (report.review_brief && report.review_brief.declared_summary) || "No description in SKILL.md.";
+    }
 
     const score = Number(report.score || 0);
     els.scoreValue.textContent = String(score);
@@ -599,13 +672,127 @@
     els.metaLatency.textContent = `${summary.duration_ms} ms`;
     els.metaVersion.textContent = `v${report.scanner_version}`;
 
+    initMultiSkillSelection(detectedSkills);
+    renderSkillsSection(detectedSkills, repoLevelCount);
     renderTelemetry(report, summary);
     renderCapabilityDiff(report.capability_diff || []);
     renderSeverityFilterBar(report, summary.severity_counts || {});
     renderFindingsList();
     renderFilesTable();
     renderReviewBrief(report.review_brief || {});
-    configureSanitizePanel(summary.detected_skills || []);
+    configureSanitizePanel(detectedSkills);
+  }
+
+  function initMultiSkillSelection(detectedSkills) {
+    state.selectedSkills = new Set();
+    if (!detectedSkills || detectedSkills.length <= 1) {
+      return;
+    }
+    const zeroFinding = detectedSkills.filter((s) => Number(s.finding_count || 0) === 0);
+    const defaults = zeroFinding.length > 0
+      ? zeroFinding
+      : detectedSkills.filter((s) => (s.status || "clean") === "clean");
+    for (const s of defaults) {
+      state.selectedSkills.add(s.slug);
+    }
+  }
+
+  function syncSelectionUi(detectedSkills) {
+    const selectedCount = state.selectedSkills.size;
+    if (detectedSkills.length > 1) {
+      els.jumpSanitizeBtn.textContent = selectedCount > 0
+        ? `Download ${selectedCount} clean skill${selectedCount === 1 ? "" : "s"} (.zip)`
+        : "Clean to .zip";
+      els.skillsPreviewZipBtn.disabled = selectedCount === 0;
+      els.skillsDownloadZipBtn.disabled = selectedCount === 0;
+      els.skillsDownloadZipBtn.textContent = selectedCount > 0
+        ? `Download ${selectedCount} (.zip)`
+        : "Download selected (.zip)";
+
+      const multiOpt = els.sanitizeSkillSelect.querySelector('option[value="__selected__"]');
+      if (multiOpt) {
+        multiOpt.textContent = `Selected skills (${selectedCount} of ${detectedSkills.length})`;
+      }
+    } else {
+      els.jumpSanitizeBtn.textContent = "Clean to .zip";
+    }
+  }
+
+  function renderSkillsSection(detectedSkills, repoLevelCount) {
+    clearChildren(els.skillsGrid);
+    if (!detectedSkills || detectedSkills.length <= 1) {
+      els.skillsSection.classList.add("is-hidden");
+      return;
+    }
+
+    els.skillsSection.classList.remove("is-hidden");
+    const cleanCount = detectedSkills.filter((s) => Number(s.finding_count || 0) === 0).length;
+    const flaggedCount = detectedSkills.length - cleanCount;
+    els.skillsSummaryLabel.textContent = flaggedCount > 0
+      ? `${cleanCount} clean · ${flaggedCount} with findings`
+      : `${cleanCount} clean`;
+
+    if (repoLevelCount > 0) {
+      els.skillsRepoBar.classList.remove("is-hidden");
+      els.skillsRepoNote.textContent = `${repoLevelCount} finding${repoLevelCount === 1 ? "" : "s"} are in repo hooks, configs, or tests outside skill folders and are removed automatically when cleaning.`;
+      els.filterRepoFindingsBtn.textContent = `View repo-level findings (${repoLevelCount})`;
+    } else {
+      els.skillsRepoBar.classList.add("is-hidden");
+    }
+
+    for (const skill of detectedSkills) {
+      const count = Number(skill.finding_count || 0);
+      const isSelected = state.selectedSkills.has(skill.slug);
+      const card = el("div", `skill-item${isSelected ? " is-selected" : ""}`);
+
+      const label = el("label", "skill-item-check");
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = isSelected;
+      checkbox.setAttribute("aria-label", `Include ${skill.slug}`);
+      checkbox.addEventListener("change", () => {
+        if (checkbox.checked) {
+          state.selectedSkills.add(skill.slug);
+        } else {
+          state.selectedSkills.delete(skill.slug);
+        }
+        card.classList.toggle("is-selected", checkbox.checked);
+        syncSelectionUi(detectedSkills);
+      });
+      label.appendChild(checkbox);
+      const slugSpan = el("span", "skill-slug", skill.slug);
+      slugSpan.title = skill.subpath || skill.slug;
+      label.appendChild(slugSpan);
+      card.appendChild(label);
+
+      if (count === 0) {
+        card.appendChild(el("span", "skill-badge is-clean", "Clean"));
+      } else {
+        const badgeClass = skill.status === "block"
+          ? "is-block"
+          : (skill.status === "warn" ? "is-warn" : "is-low");
+        const prefix = skill.status === "block"
+          ? "Block"
+          : (skill.status === "warn" ? "Warn" : "Low");
+        const badgeBtn = el("button", `skill-badge ${badgeClass} skill-badge-btn`, `${prefix} (${count})`);
+        badgeBtn.type = "button";
+        badgeBtn.title = `Filter findings in ${skill.subpath}`;
+        badgeBtn.addEventListener("click", () => {
+          state.findingsScope = {
+            mode: "subpath",
+            subpath: skill.subpath,
+            label: skill.subpath,
+          };
+          renderFindingsList();
+          els.findingsContainer.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        });
+        card.appendChild(badgeBtn);
+      }
+
+      els.skillsGrid.appendChild(card);
+    }
+
+    syncSelectionUi(detectedSkills);
   }
 
   function renderTelemetry(report, summary) {
@@ -699,15 +886,35 @@
   function renderFindingsList() {
     clearChildren(els.findingsContainer);
     const report = state.lastScan ? state.lastScan.report : null;
+    const summary = state.lastScan ? state.lastScan.summary : null;
     if (!report) {
       return;
     }
     const allFindings = report.findings || [];
+    const detectedSkills = (summary && summary.detected_skills) || [];
     const query = state.findingsQuery.trim().toLowerCase();
 
     els.findingsControls.classList.toggle("is-hidden", allFindings.length === 0);
 
+    if (state.findingsScope) {
+      els.findingsScopeBar.classList.remove("is-hidden");
+      els.findingsScopeLabel.textContent = `Showing findings for: ${state.findingsScope.label}`;
+    } else {
+      els.findingsScopeBar.classList.add("is-hidden");
+    }
+
     const filtered = allFindings.filter((f) => {
+      if (state.findingsScope) {
+        if (state.findingsScope.mode === "subpath" && !fileMatchesSubpath(f.file, state.findingsScope.subpath)) {
+          return false;
+        }
+        if (state.findingsScope.mode === "repo") {
+          const insideAnySkill = detectedSkills.some((s) => fileMatchesSubpath(f.file, s.subpath));
+          if (insideAnySkill) {
+            return false;
+          }
+        }
+      }
       if (state.activeSeverity !== "ALL" && f.severity !== state.activeSeverity) {
         return false;
       }
@@ -860,6 +1067,12 @@
       return;
     }
 
+    if (detectedSkills.length > 1) {
+      const multiOpt = el("option", "", `Selected skills (${state.selectedSkills.size} of ${detectedSkills.length})`);
+      multiOpt.value = "__selected__";
+      els.sanitizeSkillSelect.appendChild(multiOpt);
+    }
+
     for (const skill of detectedSkills) {
       const label = skill.subpath && skill.subpath !== "." ? `${skill.slug} (${skill.subpath})` : skill.slug;
       const opt = el("option", "", label);
@@ -870,19 +1083,39 @@
     els.sanitizePreviewBtn.disabled = false;
     els.sanitizeDownloadBtn.disabled = false;
     els.jumpSanitizeBtn.classList.remove("is-hidden");
+    syncSelectionUi(detectedSkills);
   }
 
-  async function runSanitizeRequest(dryRun) {
+  async function runSanitizeRequest(dryRun, overrideSkillNames) {
     const input = state.lastInput;
     if (!input) {
       return;
     }
     hideError(els.sanitizeAlert);
-    const skillName = els.sanitizeSkillSelect.value || null;
+    const selectVal = els.sanitizeSkillSelect.value || null;
+    let skillName = selectVal;
+    let skillNames = overrideSkillNames || null;
+    if (!skillNames && selectVal === "__selected__") {
+      skillNames = Array.from(state.selectedSkills);
+      skillName = null;
+    }
+    if (skillNames && skillNames.length === 0) {
+      showError(
+        els.sanitizeAlert,
+        els.sanitizeAlertTitle,
+        els.sanitizeAlertBody,
+        "No skills selected",
+        "Check at least one skill in Skills in this repo before previewing or downloading."
+      );
+      return;
+    }
+
     const allowWarn = Boolean(els.sanitizeAllowWarn.checked);
 
     els.sanitizePreviewBtn.disabled = true;
     els.sanitizeDownloadBtn.disabled = true;
+    els.skillsPreviewZipBtn.disabled = true;
+    els.skillsDownloadZipBtn.disabled = true;
     const activeBtn = dryRun ? els.sanitizePreviewBtn : els.sanitizeDownloadBtn;
     const origBtnText = activeBtn.textContent;
     activeBtn.textContent = dryRun ? "Previewing…" : "Building .zip…";
@@ -896,6 +1129,7 @@
           body: JSON.stringify({
             url: input.url,
             skill_name: skillName,
+            skill_names: skillNames,
             allow_warn: allowWarn,
             dry_run: dryRun,
           }),
@@ -906,6 +1140,7 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             skill_name: skillName,
+            skill_names: skillNames,
             allow_warn: allowWarn,
             dry_run: dryRun,
           }),
@@ -913,6 +1148,7 @@
       } else {
         const fd = buildUploadFormData(input.uploadEntries, {
           skill_name: skillName || "",
+          skill_names: skillNames || undefined,
           allow_warn: allowWarn,
           dry_run: dryRun,
         });
@@ -933,7 +1169,7 @@
         renderSanitizePreview(manifest);
       } else {
         const blob = await resp.blob();
-        const headerSkill = resp.headers.get("X-Skill-Scanner-Skill") || skillName || "skill";
+        const headerSkill = resp.headers.get("X-Skill-Scanner-Skill") || skillName || "skills";
         const postVerdict = resp.headers.get("X-Skill-Scanner-Verdict") || "PASS";
         const postScore = resp.headers.get("X-Skill-Scanner-Score") || "0";
         const keptCount = resp.headers.get("X-Skill-Scanner-Kept-Count") || "0";
@@ -951,9 +1187,11 @@
       );
     } finally {
       activeBtn.textContent = origBtnText;
-      const hasSkills = state.lastScan && state.lastScan.summary && (state.lastScan.summary.detected_skills || []).length > 0;
+      const detectedSkills = (state.lastScan && state.lastScan.summary && state.lastScan.summary.detected_skills) || [];
+      const hasSkills = detectedSkills.length > 0;
       els.sanitizePreviewBtn.disabled = !hasSkills;
       els.sanitizeDownloadBtn.disabled = !hasSkills;
+      syncSelectionUi(detectedSkills);
     }
   }
 
@@ -977,13 +1215,31 @@
     const postVerdict = String(manifest.post_scan_verdict || "PASS");
     strip.appendChild(el("span", `verdict-stamp is-${postVerdict.toLowerCase()}`, `POST-SCAN: ${postVerdict}`));
     strip.appendChild(el("span", "tag-pill", `score ${manifest.post_scan_score}/100`));
-    strip.appendChild(el("span", "tag-pill", `skill: ${manifest.skill_name}`));
-    strip.appendChild(el("span", "tag-pill", `removed: ${manifest.stripped_count}`));
+    if (manifest.multi_skill_mode) {
+      const included = manifest.included_skills || [];
+      const skipped = manifest.skipped_skills || [];
+      strip.appendChild(el("span", "tag-pill", `included: ${included.length} skills`));
+      strip.appendChild(el("span", "tag-pill", `excluded: ${skipped.length}`));
+      strip.appendChild(el("span", "tag-pill", `files: ${(manifest.kept_files || []).length}`));
+    } else {
+      strip.appendChild(el("span", "tag-pill", `skill: ${manifest.skill_name}`));
+      strip.appendChild(el("span", "tag-pill", `removed: ${manifest.stripped_count}`));
+    }
     els.sanitizeResult.appendChild(strip);
 
     const cols = el("div", "sanitize-columns");
 
     const keptBox = el("div", "sanitize-box");
+    if (manifest.multi_skill_mode) {
+      const included = manifest.included_skills || [];
+      keptBox.appendChild(el("h4", "", `Included clean skills (${included.length})`));
+      const incList = el("ul", "plain-list");
+      for (const slug of included) {
+        incList.appendChild(el("li", "mono-text", slug));
+      }
+      keptBox.appendChild(incList);
+    }
+
     const keptFiles = manifest.kept_files || [];
     keptBox.appendChild(el("h4", "", `Kept files (${keptFiles.length})`));
     const keptList = el("ul", "plain-list");
@@ -1003,6 +1259,20 @@
     }
 
     const strippedBox = el("div", "sanitize-box");
+    if (manifest.multi_skill_mode) {
+      const skipped = manifest.skipped_skills || [];
+      strippedBox.appendChild(el("h4", "", `Excluded or skipped skills (${skipped.length})`));
+      if (skipped.length === 0) {
+        strippedBox.appendChild(el("p", "muted-label", "All skills in this repo were included."));
+      } else {
+        const skipList = el("ul", "plain-list");
+        for (const item of skipped) {
+          skipList.appendChild(el("li", "break-word", `${item.skill_name}: ${item.reason}`));
+        }
+        strippedBox.appendChild(skipList);
+      }
+    }
+
     const strippedItems = manifest.stripped_items || [];
     strippedBox.appendChild(el("h4", "", `Removed (${strippedItems.length})`));
     if (strippedItems.length === 0) {
@@ -1353,6 +1623,42 @@
     els.jumpSanitizeBtn.addEventListener("click", () => {
       switchSubTab("sanitize");
       els.subpanelSanitize.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+
+    els.skillsSelectCleanBtn.addEventListener("click", () => {
+      const skills = (state.lastScan && state.lastScan.summary && state.lastScan.summary.detected_skills) || [];
+      initMultiSkillSelection(skills);
+      renderSkillsSection(skills, Number((state.lastScan && state.lastScan.summary && state.lastScan.summary.repo_level_finding_count) || 0));
+    });
+
+    els.skillsSelectAllBtn.addEventListener("click", () => {
+      const skills = (state.lastScan && state.lastScan.summary && state.lastScan.summary.detected_skills) || [];
+      state.selectedSkills = new Set(skills.map((s) => s.slug));
+      renderSkillsSection(skills, Number((state.lastScan && state.lastScan.summary && state.lastScan.summary.repo_level_finding_count) || 0));
+    });
+
+    els.skillsPreviewZipBtn.addEventListener("click", () => {
+      switchSubTab("sanitize");
+      els.sanitizeSkillSelect.value = "__selected__";
+      els.subpanelSanitize.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      runSanitizeRequest(true, Array.from(state.selectedSkills));
+    });
+
+    els.skillsDownloadZipBtn.addEventListener("click", () => {
+      switchSubTab("sanitize");
+      els.sanitizeSkillSelect.value = "__selected__";
+      runSanitizeRequest(false, Array.from(state.selectedSkills));
+    });
+
+    els.filterRepoFindingsBtn.addEventListener("click", () => {
+      state.findingsScope = { mode: "repo", label: "repo-level files outside skill folders" };
+      renderFindingsList();
+      els.findingsContainer.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+
+    els.findingsScopeClearBtn.addEventListener("click", () => {
+      state.findingsScope = null;
+      renderFindingsList();
     });
 
     els.sanitizePreviewBtn.addEventListener("click", () => runSanitizeRequest(true));

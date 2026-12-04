@@ -225,6 +225,26 @@
         </div>
       </article>
 
+      <section class="panel-card skills-section is-hidden" id="skills-section" aria-labelledby="skills-heading">
+        <div class="skills-head">
+          <div class="panel-head-left">
+            <h3 id="skills-heading">Skills in this repo</h3>
+            <span class="mono-text muted-count" id="skills-summary-label"></span>
+          </div>
+          <div class="skills-actions">
+            <button type="button" class="btn btn-secondary btn-compact" id="skills-select-clean-btn">Select clean only</button>
+            <button type="button" class="btn btn-secondary btn-compact" id="skills-select-all-btn">Select all</button>
+            <button type="button" class="btn btn-secondary btn-compact" id="skills-preview-zip-btn">Preview .zip</button>
+            <button type="button" class="btn btn-primary btn-compact" id="skills-download-zip-btn">Download selected (.zip)</button>
+          </div>
+        </div>
+        <div class="skills-repo-bar is-hidden" id="skills-repo-bar">
+          <span class="muted-label" id="skills-repo-note"></span>
+          <button type="button" class="filter-pill" id="filter-repo-findings-btn"></button>
+        </div>
+        <div class="skills-grid" id="skills-grid"></div>
+      </section>
+
       <section class="panel-card findings-section" aria-labelledby="findings-heading">
         <div class="findings-head">
           <div class="panel-head-left">
@@ -242,6 +262,10 @@
               spellcheck="false"
             >
           </div>
+        </div>
+        <div class="findings-scope-bar is-hidden" id="findings-scope-bar">
+          <span class="mono-text muted-label" id="findings-scope-label"></span>
+          <button type="button" class="btn btn-inline" id="findings-scope-clear-btn">Show all findings</button>
         </div>
         <div id="findings-container" class="findings-list"></div>
       </section>

@@ -973,6 +973,139 @@ select {
   background: var(--bg-subtle);
 }
 
+/* Skills in multi-skill repo */
+.skills-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.75rem;
+}
+
+.skills-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.skills-repo-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+  padding: 0.55rem 0.75rem;
+  margin-bottom: 0.85rem;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+}
+
+.skills-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(235px, 1fr));
+  gap: 0.55rem;
+}
+
+.skill-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  min-width: 0;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.skill-item.is-selected {
+  border-color: var(--border-strong);
+  background: var(--bg-subtle);
+}
+
+.skill-item-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+  flex: 1;
+  cursor: pointer;
+}
+
+.skill-item-check input {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--ink);
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.skill-slug {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.skill-badge {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 600;
+  padding: 0.14rem 0.42rem;
+  border-radius: var(--radius-sm);
+  flex-shrink: 0;
+}
+
+.skill-badge.is-clean {
+  color: var(--pass);
+  background: var(--pass-bg);
+}
+
+.skill-badge.is-low {
+  color: var(--ink-secondary);
+  background: var(--bg-muted);
+  border: 1px solid var(--border);
+  cursor: pointer;
+}
+
+.skill-badge.is-warn {
+  color: var(--warn);
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  cursor: pointer;
+}
+
+.skill-badge.is-block {
+  color: var(--block);
+  background: var(--block-bg);
+  border: 1px solid var(--block-border);
+  cursor: pointer;
+}
+
+.skill-badge-btn:hover {
+  filter: brightness(0.95);
+}
+
+.findings-scope-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+  padding: 0.5rem 0.75rem;
+  margin-bottom: 0.85rem;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+}
+
 /* Panels & Findings Ledger */
 .panel-card {
   background: var(--bg);
