@@ -225,51 +225,6 @@
         </div>
       </article>
 
-      <section class="panel-card skills-section is-hidden" id="skills-section" aria-labelledby="skills-heading">
-        <div class="skills-head">
-          <div class="panel-head-left">
-            <h3 id="skills-heading">Skills in this repo</h3>
-            <span class="mono-text muted-count" id="skills-summary-label"></span>
-          </div>
-          <div class="skills-actions">
-            <button type="button" class="btn btn-secondary btn-compact" id="skills-select-clean-btn">Select clean only</button>
-            <button type="button" class="btn btn-secondary btn-compact" id="skills-select-all-btn">Select all</button>
-            <button type="button" class="btn btn-secondary btn-compact" id="skills-preview-zip-btn">Preview .zip</button>
-            <button type="button" class="btn btn-primary btn-compact" id="skills-download-zip-btn">Download selected (.zip)</button>
-          </div>
-        </div>
-        <div class="skills-repo-bar is-hidden" id="skills-repo-bar">
-          <span class="muted-label" id="skills-repo-note"></span>
-          <button type="button" class="filter-pill" id="filter-repo-findings-btn"></button>
-        </div>
-        <div class="skills-grid" id="skills-grid"></div>
-      </section>
-
-      <section class="panel-card findings-section" aria-labelledby="findings-heading">
-        <div class="findings-head">
-          <div class="panel-head-left">
-            <h3 id="findings-heading">Findings</h3>
-            <span class="mono-text muted-count" id="findings-count-label"></span>
-          </div>
-          <div class="findings-controls" id="findings-controls">
-            <div class="severity-filters" id="severity-filter-bar" role="group" aria-label="Filter findings by severity"></div>
-            <label for="findings-search" class="sr-only">Filter findings by file path, rule ID, or message</label>
-            <input
-              id="findings-search"
-              type="search"
-              placeholder="Filter findings…"
-              autocomplete="off"
-              spellcheck="false"
-            >
-          </div>
-        </div>
-        <div class="findings-scope-bar is-hidden" id="findings-scope-bar">
-          <span class="mono-text muted-label" id="findings-scope-label"></span>
-          <button type="button" class="btn btn-inline" id="findings-scope-clear-btn">Show all findings</button>
-        </div>
-        <div id="findings-container" class="findings-list"></div>
-      </section>
-
       <div class="telemetry-grid">
         <section class="panel-card" aria-labelledby="telemetry-heading">
           <div class="panel-head">
@@ -309,39 +264,92 @@
         </section>
       </div>
 
-      <section class="panel-card deepdive-section" aria-label="Bundle cleaning and file details">
+      <section class="panel-card clean-card is-hidden" id="clean-card" aria-labelledby="clean-card-heading">
+        <div id="multi-skill-block" class="is-hidden">
+          <div class="skills-head">
+            <div class="panel-head-left">
+              <h3 id="clean-card-heading">Skills in this repo</h3>
+              <span class="mono-text muted-count" id="skills-summary-label"></span>
+            </div>
+            <div class="skills-actions">
+              <button type="button" class="btn btn-secondary btn-compact" id="skills-select-clean-btn">Select clean only</button>
+              <button type="button" class="btn btn-secondary btn-compact" id="skills-select-all-btn">Select all</button>
+            </div>
+          </div>
+          <div class="skills-repo-bar is-hidden" id="skills-repo-bar">
+            <span class="muted-label" id="skills-repo-note"></span>
+            <button type="button" class="filter-pill" id="filter-repo-findings-btn"></button>
+          </div>
+          <div class="skills-grid" id="skills-grid"></div>
+        </div>
+
+        <div id="single-skill-block" class="is-hidden">
+          <div class="single-clean-head">
+            <div class="panel-head-left">
+              <h3>Clean &amp; download .zip</h3>
+              <span class="tag-pill mono-text" id="single-skill-badge"></span>
+            </div>
+            <p class="single-clean-sub">Strip hooks, MCP configs, stealth rules, binaries, and risky scripts, then re-scan before building your .zip.</p>
+          </div>
+        </div>
+
+        <div class="clean-action-bar">
+          <div class="sanitize-inputs">
+            <div class="field-group is-hidden" id="sanitize-select-wrap">
+              <label for="sanitize-skill-select">Target</label>
+              <select id="sanitize-skill-select"></select>
+            </div>
+            <label class="checkbox-label">
+              <input type="checkbox" id="sanitize-allow-warn">
+              <span>Include WARN files</span>
+            </label>
+          </div>
+          <div class="sanitize-actions">
+            <button type="button" class="btn btn-secondary" id="sanitize-preview-btn">Preview .zip</button>
+            <button type="button" class="btn btn-primary" id="sanitize-download-btn">Download clean .zip</button>
+          </div>
+        </div>
+
+        <div class="alert-banner is-hidden" id="sanitize-alert" role="alert" aria-live="polite">
+          <strong class="alert-title" id="sanitize-alert-title">Sanitize notice</strong>
+          <p class="alert-body" id="sanitize-alert-body"></p>
+        </div>
+        <div id="sanitize-result" class="sanitize-result is-hidden"></div>
+      </section>
+
+      <section class="panel-card findings-section" id="findings-section" aria-labelledby="findings-heading">
+        <div class="findings-head">
+          <div class="panel-head-left">
+            <h3 id="findings-heading">Findings</h3>
+            <span class="mono-text muted-count" id="findings-count-label"></span>
+          </div>
+          <div class="findings-controls" id="findings-controls">
+            <div class="severity-filters" id="severity-filter-bar" role="group" aria-label="Filter findings by severity"></div>
+            <label for="findings-search" class="sr-only">Filter findings by file path, rule ID, or message</label>
+            <input
+              id="findings-search"
+              type="search"
+              placeholder="Filter findings…"
+              autocomplete="off"
+              spellcheck="false"
+            >
+            <button type="button" class="btn btn-secondary btn-compact" id="findings-toggle-all-btn">Expand all</button>
+          </div>
+        </div>
+        <div class="findings-scope-bar is-hidden" id="findings-scope-bar">
+          <span class="mono-text muted-label" id="findings-scope-label"></span>
+          <button type="button" class="btn btn-inline" id="findings-scope-clear-btn">Show all findings</button>
+        </div>
+        <div id="findings-container" class="findings-list"></div>
+      </section>
+
+      <section class="panel-card deepdive-section" aria-label="Inspected files and review notes">
         <div class="deepdive-tabs" role="tablist" aria-label="Inspection views">
-          <button type="button" class="tab-btn is-active" id="subtab-sanitize" role="tab" aria-selected="true" aria-controls="subpanel-sanitize">Clean &amp; download .zip</button>
-          <button type="button" class="tab-btn" id="subtab-files" role="tab" aria-selected="false" aria-controls="subpanel-files">Files (<span id="files-tab-count">0</span>)</button>
+          <button type="button" class="tab-btn is-active" id="subtab-files" role="tab" aria-selected="true" aria-controls="subpanel-files">Files (<span id="files-tab-count">0</span>)</button>
           <button type="button" class="tab-btn" id="subtab-brief" role="tab" aria-selected="false" aria-controls="subpanel-brief">Review notes</button>
         </div>
 
-        <div class="subpanel" id="subpanel-sanitize" role="tabpanel" aria-labelledby="subtab-sanitize">
-          <p class="subpanel-intro">Keep one skill folder and drop hooks, MCP configs, stealth rules, binaries, and risky scripts. We re-scan the cleaned bundle before building your .zip.</p>
-          <div class="sanitize-controls">
-            <div class="sanitize-inputs">
-              <div class="field-group">
-                <label for="sanitize-skill-select">Skill</label>
-                <select id="sanitize-skill-select"></select>
-              </div>
-              <label class="checkbox-label">
-                <input type="checkbox" id="sanitize-allow-warn">
-                <span>Include WARN files</span>
-              </label>
-            </div>
-            <div class="sanitize-actions">
-              <button type="button" class="btn btn-secondary" id="sanitize-preview-btn">Preview changes</button>
-              <button type="button" class="btn btn-primary" id="sanitize-download-btn">Download clean .zip</button>
-            </div>
-          </div>
-          <div class="alert-banner is-hidden" id="sanitize-alert" role="alert" aria-live="polite">
-            <strong class="alert-title" id="sanitize-alert-title">Sanitize notice</strong>
-            <p class="alert-body" id="sanitize-alert-body"></p>
-          </div>
-          <div id="sanitize-result" class="sanitize-result is-hidden"></div>
-        </div>
-
-        <div class="subpanel is-hidden" id="subpanel-files" role="tabpanel" aria-labelledby="subtab-files">
+        <div class="subpanel" id="subpanel-files" role="tabpanel" aria-labelledby="subtab-files">
           <div class="files-filter-row">
             <label for="files-search" class="sr-only">Filter files by relative path or surface type</label>
             <input id="files-search" type="search" placeholder="Filter files…" autocomplete="off" spellcheck="false">

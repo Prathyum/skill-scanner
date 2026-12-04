@@ -629,7 +629,8 @@ select {
   color: var(--block);
 }
 
-.subpanel .alert-banner {
+.subpanel .alert-banner,
+.clean-card .alert-banner {
   margin: 0.9rem 0 0;
 }
 
@@ -973,6 +974,37 @@ select {
   background: var(--bg-subtle);
 }
 
+/* Unified Clean & Download Card */
+.clean-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.single-clean-head {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.single-clean-sub {
+  margin: 0;
+  font-size: 0.88rem;
+  color: var(--ink-secondary);
+  line-height: 1.5;
+  max-width: 68ch;
+}
+
+.clean-action-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+  flex-wrap: wrap;
+  padding-top: 0.85rem;
+  border-top: 1px solid var(--border);
+}
+
 /* Skills in multi-skill repo */
 .skills-head {
   display: flex;
@@ -1223,8 +1255,8 @@ select {
   border-left-width: 3px;
   border-radius: var(--radius-md);
   background: var(--bg);
-  padding: 1rem 1.15rem;
   break-inside: avoid;
+  overflow: hidden;
 }
 
 .finding-card.sev-CRITICAL,
@@ -1244,10 +1276,58 @@ select {
   border-left-color: var(--ink-tertiary);
 }
 
-.finding-meta {
+.finding-summary {
+  list-style: none;
   display: flex;
   align-items: center;
   gap: 0.5rem;
+  flex-wrap: nowrap;
+  padding: 0.72rem 1rem;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.14s ease;
+}
+
+.finding-summary::-webkit-details-marker {
+  display: none;
+}
+
+.finding-summary:hover {
+  background: var(--bg-subtle);
+}
+
+.finding-chevron {
+  flex-shrink: 0;
+  width: 0.85rem;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--ink-tertiary);
+  transition: transform 0.14s ease;
+}
+
+.finding-card[open] > .finding-summary .finding-chevron {
+  transform: rotate(90deg);
+}
+
+.finding-summary-msg {
+  font-size: 0.85rem;
+  color: var(--ink-secondary);
+  min-width: 0;
+  flex: 1 1 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.finding-body {
+  padding: 0.8rem 1rem 0.95rem;
+  border-top: 1px solid var(--border);
+}
+
+.finding-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
   flex-wrap: wrap;
   margin-bottom: 0.55rem;
 }
@@ -1258,6 +1338,7 @@ select {
   font-weight: 700;
   padding: 0.15rem 0.45rem;
   border-radius: var(--radius-sm);
+  flex-shrink: 0;
 }
 
 .sev-pill.sev-CRITICAL,
@@ -1284,22 +1365,27 @@ select {
 .finding-rule {
   font-family: var(--font-mono);
   font-weight: 600;
-  font-size: 0.82rem;
+  font-size: 0.8rem;
   color: var(--ink);
+  flex-shrink: 0;
 }
 
 .finding-location {
   font-family: var(--font-mono);
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   color: var(--link);
   overflow-wrap: anywhere;
+  flex-shrink: 1;
+  min-width: 0;
 }
 
 .finding-weight {
   margin-left: auto;
   font-family: var(--font-mono);
-  font-size: 0.75rem;
+  font-size: 0.74rem;
   color: var(--ink-tertiary);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .finding-msg {
@@ -1358,6 +1444,29 @@ select {
   align-items: center;
   gap: 0.6rem;
   font-size: 0.78rem;
+}
+
+.sev-row-btn {
+  width: 100%;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  padding: 0.22rem 0.35rem;
+  margin: 0 -0.35rem;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.sev-row-btn:hover {
+  background: var(--bg-subtle);
+  border-color: var(--border);
+}
+
+.sev-row-btn:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
 }
 
 .sev-name {
@@ -1551,9 +1660,25 @@ select {
 }
 
 .sanitize-result {
-  margin-top: 1.15rem;
-  padding-top: 1.15rem;
+  margin-top: 0.35rem;
+  padding-top: 1rem;
   border-top: 1px solid var(--border);
+}
+
+.preview-header-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.85rem;
+}
+
+.preview-header-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
 }
 
 .sanitize-summary-strip {
@@ -1561,13 +1686,14 @@ select {
   align-items: center;
   gap: 0.5rem;
   flex-wrap: wrap;
-  margin-bottom: 0.9rem;
+  margin-bottom: 0.65rem;
 }
 
 .sanitize-columns {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 1rem;
+  align-items: start;
 }
 
 .sanitize-box {
@@ -1575,12 +1701,81 @@ select {
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   padding: 0.9rem 1rem;
+  min-width: 0;
 }
 
 .sanitize-box h4 {
   margin: 0 0 0.55rem;
   font-size: 0.86rem;
   font-weight: 600;
+}
+
+.sanitize-box h4:not(:first-child) {
+  margin-top: 0.85rem;
+}
+
+.preview-scroll-box {
+  max-height: 290px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding-right: 0.15rem;
+}
+
+.preview-group {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+}
+
+.preview-group summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.42rem 0.65rem;
+  font-size: 0.8rem;
+  cursor: pointer;
+  user-select: none;
+}
+
+.preview-group summary::-webkit-details-marker {
+  display: none;
+}
+
+.preview-group summary:hover {
+  background: var(--bg-subtle);
+}
+
+.preview-group-title {
+  font-family: var(--font-mono);
+  font-weight: 500;
+  color: var(--ink);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.preview-group-count {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--ink-tertiary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.preview-group-list {
+  margin: 0;
+  padding: 0.45rem 0.65rem 0.55rem 1.45rem;
+  border-top: 1px solid var(--border);
+  font-size: 0.77rem;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+}
+
+.preview-group-list li + li {
+  margin-top: 0.25rem;
 }
 
 .plain-list {
@@ -1717,6 +1912,25 @@ select {
     min-width: 0;
   }
 
+  .finding-summary {
+    flex-wrap: wrap;
+    padding: 0.65rem 0.8rem;
+  }
+
+  .finding-summary-msg {
+    flex: 1 1 100%;
+    order: 5;
+  }
+
+  .clean-action-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .sanitize-actions {
+    width: 100%;
+  }
+
   .export-dropdown {
     left: auto;
     right: 0;
@@ -1729,6 +1943,8 @@ select {
   .chip-btn,
   .demo-btn,
   .filter-pill,
+  .sev-row-btn,
+  .finding-chevron,
   .dropzone,
   input,
   select,

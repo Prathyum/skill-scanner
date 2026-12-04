@@ -32,7 +32,7 @@
     lastInput: null,    // { mode: "url"|"demo"|"upload", url?: string, demoId?: string, strict: boolean, uploadEntries?: [] }
     lastScan: null,     // { report, summary, exports }
     activeSeverity: "ALL",
-    activeSubTab: "sanitize",
+    activeSubTab: "files",
     findingsQuery: "",
     findingsScope: null, // null or { label: string, mode: "subpath"|"repo", subpath?: string }
     selectedSkills: new Set(),
@@ -94,12 +94,13 @@
     exportSarifBtn: document.getElementById("export-sarif-btn"),
     exportJsonBtn: document.getElementById("export-json-btn"),
     jumpSanitizeBtn: document.getElementById("jump-sanitize-btn"),
-    skillsSection: document.getElementById("skills-section"),
+    cleanCard: document.getElementById("clean-card"),
+    multiSkillBlock: document.getElementById("multi-skill-block"),
+    singleSkillBlock: document.getElementById("single-skill-block"),
+    singleSkillBadge: document.getElementById("single-skill-badge"),
     skillsSummaryLabel: document.getElementById("skills-summary-label"),
     skillsSelectCleanBtn: document.getElementById("skills-select-clean-btn"),
     skillsSelectAllBtn: document.getElementById("skills-select-all-btn"),
-    skillsPreviewZipBtn: document.getElementById("skills-preview-zip-btn"),
-    skillsDownloadZipBtn: document.getElementById("skills-download-zip-btn"),
     skillsRepoBar: document.getElementById("skills-repo-bar"),
     skillsRepoNote: document.getElementById("skills-repo-note"),
     filterRepoFindingsBtn: document.getElementById("filter-repo-findings-btn"),
@@ -111,18 +112,18 @@
     surfacePills: document.getElementById("surface-pills"),
     capMismatchCount: document.getElementById("cap-mismatch-count"),
     capDiffTbody: document.getElementById("capability-diff-tbody"),
+    findingsSection: document.getElementById("findings-section"),
     findingsCountLabel: document.getElementById("findings-count-label"),
     findingsControls: document.getElementById("findings-controls"),
     severityFilterBar: document.getElementById("severity-filter-bar"),
     findingsSearch: document.getElementById("findings-search"),
+    findingsToggleAllBtn: document.getElementById("findings-toggle-all-btn"),
     findingsScopeBar: document.getElementById("findings-scope-bar"),
     findingsScopeLabel: document.getElementById("findings-scope-label"),
     findingsScopeClearBtn: document.getElementById("findings-scope-clear-btn"),
     findingsContainer: document.getElementById("findings-container"),
-    subtabSanitize: document.getElementById("subtab-sanitize"),
     subtabFiles: document.getElementById("subtab-files"),
     subtabBrief: document.getElementById("subtab-brief"),
-    subpanelSanitize: document.getElementById("subpanel-sanitize"),
     subpanelFiles: document.getElementById("subpanel-files"),
     subpanelBrief: document.getElementById("subpanel-brief"),
     filesTabCount: document.getElementById("files-tab-count"),
@@ -293,14 +294,14 @@
   }
 
   function switchSubTab(activeKey) {
-    state.activeSubTab = activeKey;
+    const normalized = activeKey === "brief" ? "brief" : "files";
+    state.activeSubTab = normalized;
     const map = [
-      ["sanitize", els.subtabSanitize, els.subpanelSanitize],
       ["files", els.subtabFiles, els.subpanelFiles],
       ["brief", els.subtabBrief, els.subpanelBrief],
     ];
     for (const [key, btn, panel] of map) {
-      const selected = key === activeKey;
+      const selected = key === normalized;
       btn.classList.toggle("is-active", selected);
       btn.setAttribute("aria-selected", String(selected));
       panel.classList.toggle("is-hidden", !selected);
@@ -387,7 +388,7 @@
       state.lastScan = cached.lastScan;
       state.lastInput = cached.lastInput;
       state.activeSeverity = cached.activeSeverity || "ALL";
-      state.activeSubTab = cached.activeSubTab || "sanitize";
+      state.activeSubTab = cached.activeSubTab === "brief" ? "brief" : "files";
       state.findingsScope = cached.findingsScope || null;
       state.selectedSkills = new Set(Array.isArray(cached.selectedSkills) ? cached.selectedSkills : []);
       if (cached.lastInput.mode === "url" && cached.lastInput.url) {
@@ -814,13 +815,20 @@
 
   function syncSelectionUi(detectedSkills) {
     const selectedCount = state.selectedSkills.size;
+    if (!detectedSkills || detectedSkills.length === 0) {
+      els.sanitizePreviewBtn.disabled = true;
+      els.sanitizeDownloadBtn.disabled = true;
+      els.jumpSanitizeBtn.textContent = "Clean to .zip";
+      return;
+    }
     if (detectedSkills.length > 1) {
       els.jumpSanitizeBtn.textContent = selectedCount > 0
-        ? `Download ${selectedCount} clean skill${selectedCount === 1 ? "" : "s"} (.zip)`
+        ? `Clean ${selectedCount} skill${selectedCount === 1 ? "" : "s"} to .zip`
         : "Clean to .zip";
-      els.skillsPreviewZipBtn.disabled = selectedCount === 0;
-      els.skillsDownloadZipBtn.disabled = selectedCount === 0;
-      els.skillsDownloadZipBtn.textContent = selectedCount > 0
+      els.sanitizePreviewBtn.disabled = selectedCount === 0;
+      els.sanitizeDownloadBtn.disabled = selectedCount === 0;
+      els.sanitizePreviewBtn.textContent = "Preview .zip";
+      els.sanitizeDownloadBtn.textContent = selectedCount > 0
         ? `Download ${selectedCount} (.zip)`
         : "Download selected (.zip)";
 
@@ -830,17 +838,33 @@
       }
     } else {
       els.jumpSanitizeBtn.textContent = "Clean to .zip";
+      els.sanitizePreviewBtn.disabled = false;
+      els.sanitizeDownloadBtn.disabled = false;
+      els.sanitizePreviewBtn.textContent = "Preview changes";
+      els.sanitizeDownloadBtn.textContent = "Download clean .zip";
     }
   }
 
   function renderSkillsSection(detectedSkills, repoLevelCount) {
     clearChildren(els.skillsGrid);
-    if (!detectedSkills || detectedSkills.length <= 1) {
-      els.skillsSection.classList.add("is-hidden");
+    if (!detectedSkills || detectedSkills.length === 0) {
+      els.cleanCard.classList.add("is-hidden");
+      els.multiSkillBlock.classList.add("is-hidden");
+      els.singleSkillBlock.classList.add("is-hidden");
       return;
     }
 
-    els.skillsSection.classList.remove("is-hidden");
+    els.cleanCard.classList.remove("is-hidden");
+    if (detectedSkills.length === 1) {
+      els.multiSkillBlock.classList.add("is-hidden");
+      els.singleSkillBlock.classList.remove("is-hidden");
+      els.singleSkillBadge.textContent = detectedSkills[0].slug || "SKILL.md";
+      syncSelectionUi(detectedSkills);
+      return;
+    }
+
+    els.singleSkillBlock.classList.add("is-hidden");
+    els.multiSkillBlock.classList.remove("is-hidden");
     const cleanCount = detectedSkills.filter((s) => Number(s.finding_count || 0) === 0).length;
     const flaggedCount = detectedSkills.length - cleanCount;
     els.skillsSummaryLabel.textContent = flaggedCount > 0
@@ -901,7 +925,7 @@
           };
           renderFindingsList();
           saveSessionState();
-          els.findingsContainer.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          els.findingsSection.scrollIntoView({ behavior: "smooth", block: "start" });
         });
         card.appendChild(badgeBtn);
       }
@@ -925,7 +949,10 @@
     const maxCount = Math.max(1, ...SEVERITY_ORDER.map((sev) => Number(sevCounts[sev] || 0)));
     for (const sev of SEVERITY_ORDER) {
       const count = Number(sevCounts[sev] || 0);
-      const row = el("div", "sev-row");
+      const row = el("button", "sev-row sev-row-btn");
+      row.type = "button";
+      row.setAttribute("aria-label", `Filter findings by ${sev} (${count})`);
+      row.title = `Show ${sev} findings (${count})`;
       row.appendChild(el("span", "sev-name", sev));
       const track = el("div", "sev-track");
       const fill = el("div", `sev-fill sev-${sev}`);
@@ -933,6 +960,15 @@
       track.appendChild(fill);
       row.appendChild(track);
       row.appendChild(el("span", "sev-num", String(count)));
+      row.addEventListener("click", () => {
+        state.activeSeverity = sev;
+        for (const sibling of els.severityFilterBar.querySelectorAll(".filter-pill")) {
+          sibling.classList.toggle("is-active", sibling.dataset.sev === sev);
+        }
+        renderFindingsList();
+        saveSessionState();
+        els.findingsSection.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
       els.severityBars.appendChild(row);
     }
 
@@ -988,6 +1024,7 @@
     for (const item of buttons) {
       const btn = el("button", `filter-pill${state.activeSeverity === item.key ? " is-active" : ""}`, item.label);
       btn.type = "button";
+      btn.dataset.sev = item.key;
       btn.addEventListener("click", () => {
         state.activeSeverity = item.key;
         for (const sibling of els.severityFilterBar.querySelectorAll(".filter-pill")) {
@@ -999,6 +1036,17 @@
       });
       els.severityFilterBar.appendChild(btn);
     }
+  }
+
+  function syncFindingsToggleAllBtn() {
+    const cards = Array.from(els.findingsContainer.querySelectorAll("details.finding-card"));
+    if (cards.length === 0) {
+      els.findingsToggleAllBtn.classList.add("is-hidden");
+      return;
+    }
+    els.findingsToggleAllBtn.classList.remove("is-hidden");
+    const anyOpen = cards.some((card) => card.open);
+    els.findingsToggleAllBtn.textContent = anyOpen ? "Collapse all" : "Expand all";
   }
 
   function renderFindingsList() {
@@ -1043,9 +1091,25 @@
       return haystack.includes(query);
     });
 
+    const sorted = [...filtered].sort((a, b) => {
+      const sevDiff = SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity);
+      if (sevDiff !== 0) {
+        return sevDiff;
+      }
+      const weightDiff = Number(b.weight || 0) - Number(a.weight || 0);
+      if (weightDiff !== 0) {
+        return weightDiff;
+      }
+      const fileDiff = String(a.file || "").localeCompare(String(b.file || ""));
+      if (fileDiff !== 0) {
+        return fileDiff;
+      }
+      return Number(a.line || 0) - Number(b.line || 0);
+    });
+
     els.findingsCountLabel.textContent = allFindings.length === 0
       ? "0 findings"
-      : `${filtered.length} of ${allFindings.length} shown`;
+      : `${sorted.length} of ${allFindings.length} shown`;
 
     if (allFindings.length === 0) {
       const cleanCard = el("div", "clean-state-card");
@@ -1054,38 +1118,54 @@
         el("p", "", `Scanned ${report.file_count} file${report.file_count === 1 ? "" : "s"} in memory. No prompt injection, hidden scripts, secret leaks, or hook tampering turned up.`)
       );
       els.findingsContainer.appendChild(cleanCard);
+      syncFindingsToggleAllBtn();
       return;
     }
 
-    if (filtered.length === 0) {
+    if (sorted.length === 0) {
       const emptyCard = el("div", "clean-state-card");
       emptyCard.appendChild(el("strong", "", "No matching findings"));
       emptyCard.appendChild(el("p", "", "Clear the search box or pick All to see every finding."));
       els.findingsContainer.appendChild(emptyCard);
+      syncFindingsToggleAllBtn();
       return;
     }
 
-    for (const f of filtered) {
-      const card = el("article", `finding-card sev-${f.severity}`);
-      const meta = el("div", "finding-meta");
-      meta.appendChild(el("span", `sev-pill sev-${f.severity}`, f.severity));
-      meta.appendChild(el("span", "finding-rule", f.rule_id));
-      meta.appendChild(el("span", "tag-pill", f.category));
-      const loc = f.line ? `${f.file}:${f.line}` : f.file;
-      meta.appendChild(el("span", "finding-location", loc));
-      meta.appendChild(el("span", "finding-weight", `+${f.weight} risk pts`));
-      card.appendChild(meta);
+    const defaultExpandAll = sorted.length <= 3;
+    for (const f of sorted) {
+      const card = el("details", `finding-card sev-${f.severity}`);
+      card.open = defaultExpandAll || f.severity === "CRITICAL" || f.severity === "HIGH";
 
-      card.appendChild(el("p", "finding-msg", f.message));
+      const summaryRow = el("summary", "finding-summary");
+      const chevron = el("span", "finding-chevron", "▸");
+      chevron.setAttribute("aria-hidden", "true");
+      summaryRow.appendChild(chevron);
+      summaryRow.appendChild(el("span", `sev-pill sev-${f.severity}`, f.severity));
+      summaryRow.appendChild(el("span", "finding-rule", f.rule_id));
+      const loc = f.line ? `${f.file}:${f.line}` : f.file;
+      summaryRow.appendChild(el("span", "finding-location", loc));
+      summaryRow.appendChild(el("span", "finding-summary-msg", f.message));
+      summaryRow.appendChild(el("span", "finding-weight", `+${f.weight} pts`));
+      card.appendChild(summaryRow);
+
+      const body = el("div", "finding-body");
+      const meta = el("div", "finding-meta");
+      meta.appendChild(el("span", "tag-pill", f.category));
+      body.appendChild(meta);
+      body.appendChild(el("p", "finding-msg", f.message));
       if (f.snippet) {
-        card.appendChild(el("pre", "finding-snippet", f.snippet));
+        body.appendChild(el("pre", "finding-snippet", f.snippet));
       }
       const remLine = el("p", "finding-remediation");
       remLine.appendChild(el("strong", "finding-fix-label", "Fix: "));
       remLine.appendChild(document.createTextNode(String(f.remediation || "")));
-      card.appendChild(remLine);
+      body.appendChild(remLine);
+
+      card.appendChild(body);
+      card.addEventListener("toggle", syncFindingsToggleAllBtn);
       els.findingsContainer.appendChild(card);
     }
+    syncFindingsToggleAllBtn();
   }
 
   function renderFilesTable() {
@@ -1242,8 +1322,10 @@
 
     els.sanitizePreviewBtn.disabled = true;
     els.sanitizeDownloadBtn.disabled = true;
-    els.skillsPreviewZipBtn.disabled = true;
-    els.skillsDownloadZipBtn.disabled = true;
+    const previewDownloadBtn = els.sanitizeResult.querySelector("button");
+    if (previewDownloadBtn) {
+      previewDownloadBtn.disabled = true;
+    }
     const activeBtn = dryRun ? els.sanitizePreviewBtn : els.sanitizeDownloadBtn;
     const origBtnText = activeBtn.textContent;
     activeBtn.textContent = dryRun ? "Previewing…" : "Building .zip…";
@@ -1319,6 +1401,9 @@
       const hasSkills = detectedSkills.length > 0;
       els.sanitizePreviewBtn.disabled = !hasSkills;
       els.sanitizeDownloadBtn.disabled = !hasSkills;
+      if (previewDownloadBtn && previewDownloadBtn.isConnected) {
+        previewDownloadBtn.disabled = !hasSkills;
+      }
       syncSelectionUi(detectedSkills);
     }
   }
@@ -1337,48 +1422,99 @@
     els.sanitizeResult.classList.remove("is-hidden");
   }
 
+  function buildPreviewGroup(titleText, countText, items, openByDefault) {
+    const group = el("details", "preview-group");
+    group.open = Boolean(openByDefault);
+    const summaryRow = el("summary");
+    summaryRow.appendChild(el("span", "preview-group-title", titleText));
+    summaryRow.appendChild(el("span", "preview-group-count", countText));
+    group.appendChild(summaryRow);
+
+    const list = el("ul", "preview-group-list");
+    for (const itemText of items) {
+      list.appendChild(el("li", "mono-text break-word", itemText));
+    }
+    group.appendChild(list);
+    return group;
+  }
+
   function renderSanitizePreview(manifest) {
     clearChildren(els.sanitizeResult);
-    const strip = el("div", "sanitize-summary-strip");
     const postVerdict = String(manifest.post_scan_verdict || "PASS");
-    strip.appendChild(el("span", `verdict-stamp is-${postVerdict.toLowerCase()}`, `POST-SCAN: ${postVerdict}`));
-    strip.appendChild(el("span", "tag-pill", `score ${manifest.post_scan_score}/100`));
-    if (manifest.multi_skill_mode) {
-      const included = manifest.included_skills || [];
-      const skipped = manifest.skipped_skills || [];
-      strip.appendChild(el("span", "tag-pill", `included: ${included.length} skills`));
-      strip.appendChild(el("span", "tag-pill", `excluded: ${skipped.length}`));
-      strip.appendChild(el("span", "tag-pill", `files: ${(manifest.kept_files || []).length}`));
+    const preReport = state.lastScan && state.lastScan.report;
+    const keptFiles = manifest.kept_files || [];
+    const strippedItems = manifest.stripped_items || [];
+    const included = manifest.included_skills || [];
+    const skipped = manifest.skipped_skills || [];
+
+    const headerBar = el("div", "preview-header-bar");
+    const headerMeta = el("div", "preview-header-meta");
+    headerMeta.appendChild(el("span", `verdict-stamp is-${postVerdict.toLowerCase()}`, `POST-SCAN: ${postVerdict}`));
+    if (preReport) {
+      headerMeta.appendChild(
+        el("span", "tag-pill", `${preReport.verdict} ${preReport.score}/100 -> ${postVerdict} ${manifest.post_scan_score}/100`)
+      );
     } else {
-      strip.appendChild(el("span", "tag-pill", `skill: ${manifest.skill_name}`));
-      strip.appendChild(el("span", "tag-pill", `removed: ${manifest.stripped_count}`));
+      headerMeta.appendChild(el("span", "tag-pill", `score ${manifest.post_scan_score}/100`));
     }
-    els.sanitizeResult.appendChild(strip);
+    if (manifest.multi_skill_mode) {
+      headerMeta.appendChild(el("span", "tag-pill", `${included.length} included · ${skipped.length} excluded · ${keptFiles.length} files`));
+    } else {
+      headerMeta.appendChild(el("span", "tag-pill", `${manifest.skill_name} · ${keptFiles.length} kept · ${manifest.stripped_count} removed`));
+    }
+    headerBar.appendChild(headerMeta);
+
+    const directDownloadBtn = el("button", "btn btn-primary btn-compact", "Download verified .zip");
+    directDownloadBtn.type = "button";
+    directDownloadBtn.addEventListener("click", () => {
+      runSanitizeRequest(false, manifest.multi_skill_mode ? included : undefined);
+    });
+    headerBar.appendChild(directDownloadBtn);
+    els.sanitizeResult.appendChild(headerBar);
 
     const cols = el("div", "sanitize-columns");
 
     const keptBox = el("div", "sanitize-box");
-    if (manifest.multi_skill_mode) {
-      const included = manifest.included_skills || [];
-      keptBox.appendChild(el("h4", "", `Included clean skills (${included.length})`));
-      const incList = el("ul", "plain-list");
-      for (const slug of included) {
-        incList.appendChild(el("li", "mono-text", slug));
-      }
-      keptBox.appendChild(incList);
-    }
+    const keptTitle = manifest.multi_skill_mode
+      ? `Kept (${keptFiles.length} files across ${included.length} skills)`
+      : `Kept (${keptFiles.length} files)`;
+    keptBox.appendChild(el("h4", "", keptTitle));
 
-    const keptFiles = manifest.kept_files || [];
-    keptBox.appendChild(el("h4", "", `Kept files (${keptFiles.length})`));
-    const keptList = el("ul", "plain-list");
-    for (const path of keptFiles) {
-      keptList.appendChild(el("li", "mono-text break-word", path));
+    const keptScroll = el("div", "preview-scroll-box");
+    if (keptFiles.length === 0) {
+      keptScroll.appendChild(el("p", "muted-label", "No kept files in this preview."));
+    } else if (manifest.multi_skill_mode) {
+      const groupedKept = new Map();
+      for (const path of keptFiles) {
+        const groupKey = String(path).includes("/") ? String(path).split("/")[0] : "(root)";
+        if (!groupedKept.has(groupKey)) {
+          groupedKept.set(groupKey, []);
+        }
+        groupedKept.get(groupKey).push(path);
+      }
+      const expandKeptGroups = groupedKept.size <= 3;
+      for (const [groupName, paths] of groupedKept.entries()) {
+        keptScroll.appendChild(
+          buildPreviewGroup(
+            groupName,
+            `${paths.length} file${paths.length === 1 ? "" : "s"}`,
+            paths,
+            expandKeptGroups
+          )
+        );
+      }
+    } else {
+      const keptList = el("ul", "plain-list");
+      for (const path of keptFiles) {
+        keptList.appendChild(el("li", "mono-text break-word", path));
+      }
+      keptScroll.appendChild(keptList);
     }
-    keptBox.appendChild(keptList);
+    keptBox.appendChild(keptScroll);
 
     const cleanChanges = manifest.sanitized_files || [];
     if (cleanChanges.length > 0) {
-      keptBox.appendChild(el("h4", "", "Cleaned in Markdown"));
+      keptBox.appendChild(el("h4", "", `Cleaned in Markdown (${cleanChanges.length})`));
       const changeList = el("ul", "plain-list");
       for (const item of cleanChanges) {
         changeList.appendChild(el("li", "mono-text break-word", `${item.path}: ${(item.actions || []).join(", ")}`));
@@ -1388,10 +1524,9 @@
 
     const strippedBox = el("div", "sanitize-box");
     if (manifest.multi_skill_mode) {
-      const skipped = manifest.skipped_skills || [];
-      strippedBox.appendChild(el("h4", "", `Excluded or skipped skills (${skipped.length})`));
+      strippedBox.appendChild(el("h4", "", `Excluded skills (${skipped.length})`));
       if (skipped.length === 0) {
-        strippedBox.appendChild(el("p", "muted-label", "All skills in this repo were included."));
+        strippedBox.appendChild(el("p", "muted-label", "All selected skills passed cleanup."));
       } else {
         const skipList = el("ul", "plain-list");
         for (const item of skipped) {
@@ -1401,17 +1536,32 @@
       }
     }
 
-    const strippedItems = manifest.stripped_items || [];
-    strippedBox.appendChild(el("h4", "", `Removed (${strippedItems.length})`));
+    strippedBox.appendChild(el("h4", "", `Removed items (${strippedItems.length})`));
+    const strippedScroll = el("div", "preview-scroll-box");
     if (strippedItems.length === 0) {
-      strippedBox.appendChild(el("p", "muted-label", "No hooks, binaries, or extra files needed removal."));
+      strippedScroll.appendChild(el("p", "muted-label", "No hooks, binaries, or extra files needed removal."));
     } else {
-      const strippedList = el("ul", "plain-list");
+      const groupedRemoved = new Map();
       for (const item of strippedItems) {
-        strippedList.appendChild(el("li", "break-word", `${item.path}: ${item.reason}`));
+        const reasonKey = item.reason || "Removed";
+        if (!groupedRemoved.has(reasonKey)) {
+          groupedRemoved.set(reasonKey, []);
+        }
+        groupedRemoved.get(reasonKey).push(item.path);
       }
-      strippedBox.appendChild(strippedList);
+      const expandRemovedGroups = groupedRemoved.size <= 3;
+      for (const [reason, paths] of groupedRemoved.entries()) {
+        strippedScroll.appendChild(
+          buildPreviewGroup(
+            reason,
+            `${paths.length} item${paths.length === 1 ? "" : "s"}`,
+            paths,
+            expandRemovedGroups
+          )
+        );
+      }
     }
+    strippedBox.appendChild(strippedScroll);
 
     cols.appendChild(keptBox);
     cols.appendChild(strippedBox);
@@ -1573,9 +1723,21 @@
     els.tabUrl.addEventListener("click", () => switchSourceTab("url"));
     els.tabUpload.addEventListener("click", () => switchSourceTab("upload"));
 
-    els.subtabSanitize.addEventListener("click", () => switchSubTab("sanitize"));
     els.subtabFiles.addEventListener("click", () => switchSubTab("files"));
     els.subtabBrief.addEventListener("click", () => switchSubTab("brief"));
+
+    els.findingsToggleAllBtn.addEventListener("click", () => {
+      const cards = Array.from(els.findingsContainer.querySelectorAll("details.finding-card"));
+      if (cards.length === 0) {
+        return;
+      }
+      const anyOpen = cards.some((card) => card.open);
+      const nextOpen = !anyOpen;
+      for (const card of cards) {
+        card.open = nextOpen;
+      }
+      syncFindingsToggleAllBtn();
+    });
 
     els.urlForm.addEventListener("submit", (evt) => {
       evt.preventDefault();
@@ -1749,8 +1911,7 @@
     });
 
     els.jumpSanitizeBtn.addEventListener("click", () => {
-      switchSubTab("sanitize");
-      els.subpanelSanitize.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      els.cleanCard.scrollIntoView({ behavior: "smooth", block: "start" });
     });
 
     els.skillsSelectCleanBtn.addEventListener("click", () => {
@@ -1767,24 +1928,11 @@
       saveSessionState();
     });
 
-    els.skillsPreviewZipBtn.addEventListener("click", () => {
-      switchSubTab("sanitize");
-      els.sanitizeSkillSelect.value = "__selected__";
-      els.subpanelSanitize.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      runSanitizeRequest(true, Array.from(state.selectedSkills));
-    });
-
-    els.skillsDownloadZipBtn.addEventListener("click", () => {
-      switchSubTab("sanitize");
-      els.sanitizeSkillSelect.value = "__selected__";
-      runSanitizeRequest(false, Array.from(state.selectedSkills));
-    });
-
     els.filterRepoFindingsBtn.addEventListener("click", () => {
       state.findingsScope = { mode: "repo", label: "repo-level files outside skill folders" };
       renderFindingsList();
       saveSessionState();
-      els.findingsContainer.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      els.findingsSection.scrollIntoView({ behavior: "smooth", block: "start" });
     });
 
     els.findingsScopeClearBtn.addEventListener("click", () => {
