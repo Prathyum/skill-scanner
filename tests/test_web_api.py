@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import re
 import socket
@@ -395,6 +396,37 @@ class WebApiTests(unittest.TestCase):
         index_html = Path("web/public/index.html").read_text(encoding="utf-8")
         self.assertIsNone(re.search(r"<script(?![^>]*\bsrc=)[^>]*>", index_html, re.IGNORECASE))
         self.assertNotIn("<style", index_html.lower())
+
+    def test_pre_scanned_catalog_json_schema_and_coverage(self) -> None:
+        catalog_path = Path("web/public/catalog.json")
+        self.assertTrue(catalog_path.is_file(), "web/public/catalog.json must exist")
+        catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+
+        skills = catalog.get("skills") or []
+        self.assertGreaterEqual(catalog.get("total_skills", 0), 50)
+        self.assertGreaterEqual(len(skills), 50)
+
+        expected_categories = {
+            "Software Engineering",
+            "UI/UX & Design",
+            "Marketing & Copy",
+            "Product & Growth",
+            "Dev & Cloud",
+        }
+        self.assertEqual(set(catalog.get("categories") or []), expected_categories)
+        cat_counts = catalog.get("category_counts") or {}
+        for cat in expected_categories:
+            self.assertGreaterEqual(cat_counts.get(cat, 0), 5, f"Category {cat} needs >= 5 skills")
+
+        for item in skills:
+            self.assertTrue(str(item.get("name") or "").strip())
+            self.assertTrue(str(item.get("url") or "").startswith("https://github.com/"))
+            self.assertIn(item.get("category"), expected_categories)
+            self.assertIn(item.get("verdict"), {"PASS", "WARN", "BLOCK"})
+            score = item.get("score")
+            self.assertIsInstance(score, int)
+            self.assertGreaterEqual(score, 0)
+            self.assertLessEqual(score, 100)
 
 
 if __name__ == "__main__":

@@ -38,6 +38,12 @@
     selectedSkills: new Set(),
     filesQuery: "",
     scanning: false,
+    catalog: null,
+    dirQuery: "",
+    dirCategory: "ALL",
+    dirVerdict: "ALL",
+    dirSort: "featured",
+    dirShowAll: false,
   };
 
   const els = {
@@ -139,6 +145,14 @@
     sanitizeResult: document.getElementById("sanitize-result"),
     briefQuestions: document.getElementById("brief-questions"),
     briefExcerpts: document.getElementById("brief-excerpts"),
+    metricCatalogCount: document.getElementById("metric-catalog-count"),
+    directorySummaryCount: document.getElementById("directory-summary-count"),
+    directorySearch: document.getElementById("directory-search"),
+    directoryVerdicts: document.getElementById("directory-verdicts"),
+    directorySort: document.getElementById("directory-sort"),
+    directoryCategories: document.getElementById("directory-categories"),
+    directoryGrid: document.getElementById("directory-grid"),
+    directoryToggleAllBtn: document.getElementById("directory-toggle-all-btn"),
   };
 
   function el(tag, className, text) {
@@ -1702,6 +1716,188 @@
     }
   }
 
+  function renderDirectoryControls() {
+    const catalog = state.catalog;
+    if (!catalog) {
+      return;
+    }
+    clearChildren(els.directoryCategories);
+    clearChildren(els.directoryVerdicts);
+
+    const catCounts = catalog.category_counts || {};
+    const total = Number(catalog.total_skills || (catalog.skills || []).length);
+    const categories = [{ key: "ALL", label: `All (${total})` }];
+    for (const cat of catalog.categories || []) {
+      categories.push({ key: cat, label: `${cat} (${Number(catCounts[cat] || 0)})` });
+    }
+    for (const item of categories) {
+      const btn = el("button", `filter-pill${state.dirCategory === item.key ? " is-active" : ""}`, item.label);
+      btn.type = "button";
+      btn.addEventListener("click", () => {
+        state.dirCategory = item.key;
+        state.dirShowAll = false;
+        for (const sibling of els.directoryCategories.querySelectorAll(".filter-pill")) {
+          sibling.classList.remove("is-active");
+        }
+        btn.classList.add("is-active");
+        renderDirectory();
+      });
+      els.directoryCategories.appendChild(btn);
+    }
+
+    const vc = catalog.verdict_counts || {};
+    const verdicts = [
+      { key: "ALL", label: "All" },
+      { key: "PASS", label: `PASS (${Number(vc.PASS || 0)})` },
+      { key: "WARN", label: `WARN (${Number(vc.WARN || 0)})` },
+      { key: "BLOCK", label: `BLOCK (${Number(vc.BLOCK || 0)})` },
+    ];
+    for (const item of verdicts) {
+      const btn = el("button", `filter-pill${state.dirVerdict === item.key ? " is-active" : ""}`, item.label);
+      btn.type = "button";
+      btn.addEventListener("click", () => {
+        state.dirVerdict = item.key;
+        state.dirShowAll = false;
+        for (const sibling of els.directoryVerdicts.querySelectorAll(".filter-pill")) {
+          sibling.classList.remove("is-active");
+        }
+        btn.classList.add("is-active");
+        renderDirectory();
+      });
+      els.directoryVerdicts.appendChild(btn);
+    }
+  }
+
+  function renderDirectory() {
+    clearChildren(els.directoryGrid);
+    const catalog = state.catalog;
+    if (!catalog || !Array.isArray(catalog.skills)) {
+      return;
+    }
+
+    const allSkills = catalog.skills;
+    const query = state.dirQuery.trim().toLowerCase();
+
+    const filtered = allSkills.filter((skill) => {
+      if (state.dirCategory !== "ALL" && skill.category !== state.dirCategory) {
+        return false;
+      }
+      if (state.dirVerdict !== "ALL" && skill.verdict !== state.dirVerdict) {
+        return false;
+      }
+      if (!query) {
+        return true;
+      }
+      const haystack = `${skill.name} ${skill.slug} ${skill.repo} ${skill.category} ${skill.description}`.toLowerCase();
+      return haystack.includes(query);
+    });
+
+    const sorted = [...filtered];
+    if (state.dirSort === "safest") {
+      sorted.sort((a, b) => (a.score - b.score) || (a.finding_count - b.finding_count) || a.name.localeCompare(b.name));
+    } else if (state.dirSort === "riskiest") {
+      sorted.sort((a, b) => (b.score - a.score) || (b.finding_count - a.finding_count) || a.name.localeCompare(b.name));
+    } else if (state.dirSort === "az") {
+      sorted.sort((a, b) => a.name.localeCompare(b.name));
+    }
+
+    const limit = 18;
+    const needsToggle = sorted.length > limit;
+    const visible = state.dirShowAll || !needsToggle ? sorted : sorted.slice(0, limit);
+
+    els.directorySummaryCount.textContent = `${sorted.length} of ${allSkills.length} skills`;
+
+    if (needsToggle) {
+      els.directoryToggleAllBtn.classList.remove("is-hidden");
+      els.directoryToggleAllBtn.textContent = state.dirShowAll
+        ? `Show top ${limit}`
+        : `Show all ${sorted.length} skills`;
+    } else {
+      els.directoryToggleAllBtn.classList.add("is-hidden");
+    }
+
+    if (visible.length === 0) {
+      const empty = el("div", "directory-empty", "No curated skills match the current search or filter.");
+      els.directoryGrid.appendChild(empty);
+      return;
+    }
+
+    for (const skill of visible) {
+      const card = el("article", "catalog-card");
+
+      const top = el("div", "catalog-card-top");
+      const titles = el("div", "catalog-card-titles");
+      titles.appendChild(el("h3", "catalog-card-title", skill.name));
+      titles.appendChild(el("span", "catalog-card-repo", skill.repo));
+      top.appendChild(titles);
+
+      const vSlug = String(skill.verdict || "PASS").toLowerCase();
+      const vBadge = el("span", `catalog-verdict is-${vSlug}`, `${skill.verdict} · ${skill.score}`);
+      vBadge.title = `Pre-scan score ${skill.score}/100 (${skill.finding_count} findings, ${skill.file_count} files)`;
+      top.appendChild(vBadge);
+      card.appendChild(top);
+
+      card.appendChild(el("p", "catalog-card-desc", skill.description));
+
+      const foot = el("div", "catalog-card-foot");
+      foot.appendChild(el("span", "catalog-cat-tag", skill.category));
+
+      const actions = el("div", "catalog-actions");
+      if (String(skill.url || "").startsWith("https://github.com/")) {
+        const ghLink = el("a", "btn btn-quiet btn-compact", "GitHub");
+        ghLink.href = skill.url;
+        ghLink.target = "_blank";
+        ghLink.rel = "noopener noreferrer";
+        actions.appendChild(ghLink);
+      }
+
+      const scanBtn = el("button", "btn btn-secondary btn-compact", "Scan live");
+      scanBtn.type = "button";
+      scanBtn.addEventListener("click", () => {
+        const targetUrl = String(skill.url || "").trim();
+        if (!targetUrl) {
+          return;
+        }
+        switchSourceTab("url");
+        els.urlInput.value = targetUrl;
+        const strict = Boolean(els.urlStrict.checked);
+        executeScanRequest(
+          `${API_BASE}/scan/url`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ url: targetUrl, strict }),
+          },
+          { mode: "url", url: targetUrl, strict }
+        );
+      });
+      actions.appendChild(scanBtn);
+
+      foot.appendChild(actions);
+      card.appendChild(foot);
+      els.directoryGrid.appendChild(card);
+    }
+  }
+
+  async function loadCatalog() {
+    try {
+      const resp = await fetch(`${BASE_PATH}/catalog.json`);
+      if (!resp.ok) {
+        els.directorySummaryCount.textContent = "Catalog unavailable";
+        return;
+      }
+      const data = await resp.json();
+      state.catalog = data;
+      if (els.metricCatalogCount && data.total_skills) {
+        els.metricCatalogCount.textContent = `${data.total_skills} curated skills`;
+      }
+      renderDirectoryControls();
+      renderDirectory();
+    } catch {
+      els.directorySummaryCount.textContent = "Catalog unavailable";
+    }
+  }
+
   function wireEvents() {
     els.themeToggle.addEventListener("click", () => {
       const current = document.documentElement.getAttribute("data-theme");
@@ -1717,6 +1913,18 @@
     document.addEventListener("keydown", (evt) => {
       if (evt.key === "Escape" && els.exportMenu && els.exportMenu.open) {
         closeExportMenu();
+      }
+      if (
+        evt.key === "/" &&
+        !evt.metaKey &&
+        !evt.ctrlKey &&
+        !evt.altKey &&
+        els.directorySearch &&
+        !["INPUT", "TEXTAREA", "SELECT"].includes((document.activeElement && document.activeElement.tagName) || "")
+      ) {
+        evt.preventDefault();
+        els.directorySearch.focus();
+        els.directorySearch.select();
       }
     });
 
@@ -1943,6 +2151,28 @@
 
     els.sanitizePreviewBtn.addEventListener("click", () => runSanitizeRequest(true));
     els.sanitizeDownloadBtn.addEventListener("click", () => runSanitizeRequest(false));
+
+    if (els.directorySearch) {
+      els.directorySearch.addEventListener("input", () => {
+        state.dirQuery = els.directorySearch.value;
+        state.dirShowAll = false;
+        renderDirectory();
+      });
+    }
+
+    if (els.directorySort) {
+      els.directorySort.addEventListener("change", () => {
+        state.dirSort = els.directorySort.value || "featured";
+        renderDirectory();
+      });
+    }
+
+    if (els.directoryToggleAllBtn) {
+      els.directoryToggleAllBtn.addEventListener("click", () => {
+        state.dirShowAll = !state.dirShowAll;
+        renderDirectory();
+      });
+    }
   }
 
   const brandLink = document.querySelector(".brand-wrap");
@@ -1960,5 +2190,6 @@
   initTheme();
   wireEvents();
   loadHealth();
+  loadCatalog();
   restoreSessionOrUrl();
 })();

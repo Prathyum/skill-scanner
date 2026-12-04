@@ -46,6 +46,24 @@
           "value": "no-store"
         }
       ]
+    },
+    {
+      "source": "/(catalog\\.json|styles\\.css|app\\.js|favicon\\.svg)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=300, stale-while-revalidate=3600"
+        }
+      ]
+    },
+    {
+      "source": "/assets/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=300, stale-while-revalidate=3600"
+        }
+      ]
     }
   ]
 }
