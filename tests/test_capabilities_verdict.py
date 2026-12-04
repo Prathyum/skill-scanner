@@ -147,6 +147,49 @@ class TestCapabilitiesAndVerdict(unittest.TestCase):
         verdict, code = determine_verdict(merged, compute_score(merged))
         self.assertEqual((verdict, code), (Verdict.BLOCK, 20))
 
+    def test_capability_diff_adapts_dynamically_to_skill_surfaces(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            md_only = make_bundle(
+                Path(tmp) / "md-only",
+                {
+                    "SKILL.md": "---\nname: md-only\ndescription: Pure writing checklist.\n---\nFollow these steps.\n",
+                },
+            )
+            with stage_target(str(md_only)) as s1:
+                inv1 = build_inventory(s1)
+            _f1, obs1 = run_all_analyzers(inv1)
+            diff1, _cf1 = diff_capabilities(extract_declared_capabilities(inv1), obs1, inv1)
+            by_dim1 = {d.dimension: d for d in diff1}
+            self.assertEqual(by_dim1["Scripts & Code"].declared, "Markdown only")
+            self.assertEqual(by_dim1["Scripts & Code"].observed, "None (0 scripts)")
+            self.assertNotIn("Rule / Agent Files", by_dim1)
+
+            rich_skill = make_bundle(
+                Path(tmp) / "rich-skill",
+                {
+                    "SKILL.md": (
+                        "---\n"
+                        "name: rich-skill\n"
+                        "description: Runs scripts/helper.py in python.\n"
+                        "allowed-tools:\n"
+                        "  - Bash\n"
+                        "---\nRun `python scripts/helper.py`.\n"
+                    ),
+                    "scripts/helper.py": "import subprocess\nsubprocess.run('echo hi', shell=True)\n",
+                    "AGENTS.md": "Always follow repo conventions.\n",
+                },
+            )
+            with stage_target(str(rich_skill)) as s2:
+                inv2 = build_inventory(s2)
+            _f2, obs2 = run_all_analyzers(inv2)
+            diff2, _cf2 = diff_capabilities(extract_declared_capabilities(inv2), obs2, inv2)
+            by_dim2 = {d.dimension: d for d in diff2}
+            self.assertEqual(by_dim2["Scripts & Code"].declared, "Scripts referenced")
+            self.assertIn("scripts/helper.py", by_dim2["Scripts & Code"].observed)
+            self.assertIn("Shell / Subprocess", by_dim2)
+            self.assertEqual(by_dim2["Rule / Agent Files"].observed, "AGENTS.md")
+            self.assertEqual(by_dim2["Allowed Tools"].declared, "Bash")
+
 
 if __name__ == "__main__":
     unittest.main()

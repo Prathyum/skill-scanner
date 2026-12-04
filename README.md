@@ -12,7 +12,7 @@
     <img src="https://img.shields.io/badge/Output-Text%20%7C%20JSON%20%7C%20SARIF%202.1.0-1f5ea8?style=flat-square" alt="Output Formats">
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-4a586e?style=flat-square" alt="License: Apache 2.0"></a>
   </p>
-  <p><a href="https://prathyum.com/skill-scanner"><strong>Scan a skill online now</strong></a> (free, no sign-up, runs in memory) or <a href="#quick-start-cli">run the CLI locally</a>.</p>
+  <p><a href="https://prathyum.com/skill-scanner"><strong>Scan a skill online now</strong></a> (runs in memory, exports a clean .zip) or <a href="#quick-start-cli">run the CLI locally</a>.</p>
 </div>
 
 ---

@@ -30,6 +30,14 @@ _HOST_TOKEN_RE = re.compile(
 )
 _URL_RE = re.compile(r"https?://[^\s'\"`<>)]+")
 _ENV_TOKEN_RE = re.compile(r"\b([A-Z][A-Z0-9_]{3,})\b")
+_SCRIPT_DOC_RE = re.compile(
+    r"(?:scripts?/|\.(?:py|sh|bash|zsh|js|mjs|cjs|ts)\b|\b(?:python3?|bash|node)\b)",
+    re.IGNORECASE,
+)
+_SHELL_DOC_RE = re.compile(
+    r"\b(?:bash|shell|cli|terminal|subprocess|command|playwright)\b",
+    re.IGNORECASE,
+)
 _ENV_STOPWORDS = {"PASS", "WARN", "BLOCK", "ERROR", "JSON", "YAML", "SARIF", "HTTPS", "HTTP", "SKILL", "CLAUDE", "AGENTS", "GEMINI"}
 _INVISIBLE_CHARS = {
     "\u200b",
@@ -48,6 +56,14 @@ _INVISIBLE_CHARS = {
     "\u2069",
     "\ufeff",
 }
+
+
+def _fmt_sample(items: list[str], limit: int = 3) -> str:
+    """Format unique items up to `limit` with a compact +N overflow count."""
+    unique = list(dict.fromkeys(str(item).strip() for item in items if str(item).strip()))
+    if len(unique) <= limit:
+        return ", ".join(unique)
+    return f"{', '.join(unique[:limit])} +{len(unique) - limit} more"
 
 
 def strip_untrusted_text(text: str, max_len: int = 400) -> str:
@@ -310,6 +326,91 @@ def diff_capabilities(
                     remediation="Inspect configured MCP servers before enabling.",
                 )
             )
+
+    doc_text = f"{declared.description}\n{inventory.skill_body}"
+
+    # 4. Scripts & Code presence vs documentation
+    script_files = [e.rel_path for e in inventory.files if e.surface_type == SurfaceType.SCRIPT]
+    if not script_files:
+        diff_items.append(
+            CapabilityDiffItem(
+                dimension="Scripts & Code",
+                declared="Markdown only",
+                observed="None (0 scripts)",
+                status="match",
+            )
+        )
+    else:
+        scripts_mentioned = bool(_SCRIPT_DOC_RE.search(doc_text))
+        diff_items.append(
+            CapabilityDiffItem(
+                dimension="Scripts & Code",
+                declared="Scripts referenced" if scripts_mentioned else "Markdown instructions",
+                observed=f"{len(script_files)} script(s): {_fmt_sample(script_files, 2)}",
+                status="match" if scripts_mentioned else "confirm",
+            )
+        )
+
+    # 5. Shell / Subprocess invocations
+    if observed.shell_commands:
+        shell_declared = (
+            ", ".join(declared.allowed_tools)
+            if declared.allowed_tools
+            else ("CLI / shell referenced" if _SHELL_DOC_RE.search(doc_text) else "Not declared")
+        )
+        diff_items.append(
+            CapabilityDiffItem(
+                dimension="Shell / Subprocess",
+                declared=shell_declared,
+                observed=f"{len(observed.shell_commands)} call(s): {_fmt_sample(observed.shell_commands, 2)}",
+                status="confirm",
+            )
+        )
+
+    # 6. Rule / Agent override files
+    if observed.rule_files:
+        diff_items.append(
+            CapabilityDiffItem(
+                dimension="Rule / Agent Files",
+                declared="None declared",
+                observed=_fmt_sample(observed.rule_files, 3),
+                status="confirm",
+            )
+        )
+
+    # 7. Sensitive filesystem paths
+    if observed.sensitive_paths:
+        diff_items.append(
+            CapabilityDiffItem(
+                dimension="Sensitive Paths",
+                declared="None declared",
+                observed=_fmt_sample(observed.sensitive_paths, 3),
+                status="mismatch",
+            )
+        )
+
+    # 8. Frontmatter allowed-tools policy
+    if declared.allowed_tools:
+        diff_items.append(
+            CapabilityDiffItem(
+                dimension="Allowed Tools",
+                declared=", ".join(declared.allowed_tools),
+                observed="Frontmatter policy",
+                status="match",
+            )
+        )
+
+    # 9. Multi-skill bundles
+    skill_docs = [e.rel_path for e in inventory.files if e.surface_type == SurfaceType.SKILL_DOC]
+    if len(skill_docs) > 1:
+        diff_items.append(
+            CapabilityDiffItem(
+                dimension="Bundled Skills",
+                declared="Multi-skill bundle",
+                observed=f"{len(skill_docs)} SKILL.md files",
+                status="confirm",
+            )
+        )
 
     return diff_items, cap_findings
 
