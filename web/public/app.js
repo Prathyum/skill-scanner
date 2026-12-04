@@ -4,6 +4,7 @@
   "use strict";
 
   const THEME_STORAGE_KEY = "skill-scanner-theme";
+  const SESSION_STORAGE_KEY = "skill-scanner-session-v1";
   const BASE_PATH = window.location.pathname.startsWith("/skill-scanner") ? "/skill-scanner" : "";
   const API_BASE = `${BASE_PATH}/api`;
   const SEVERITY_ORDER = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"];
@@ -31,6 +32,7 @@
     lastInput: null,    // { mode: "url"|"demo"|"upload", url?: string, demoId?: string, strict: boolean, uploadEntries?: [] }
     lastScan: null,     // { report, summary, exports }
     activeSeverity: "ALL",
+    activeSubTab: "sanitize",
     findingsQuery: "",
     findingsScope: null, // null or { label: string, mode: "subpath"|"repo", subpath?: string }
     selectedSkills: new Set(),
@@ -291,6 +293,7 @@
   }
 
   function switchSubTab(activeKey) {
+    state.activeSubTab = activeKey;
     const map = [
       ["sanitize", els.subtabSanitize, els.subpanelSanitize],
       ["files", els.subtabFiles, els.subpanelFiles],
@@ -301,6 +304,114 @@
       btn.classList.toggle("is-active", selected);
       btn.setAttribute("aria-selected", String(selected));
       panel.classList.toggle("is-hidden", !selected);
+    }
+    saveSessionState();
+  }
+
+  function saveSessionState() {
+    if (!state.lastScan || !state.lastInput) {
+      return;
+    }
+    const inputCopy = {
+      mode: state.lastInput.mode,
+      url: state.lastInput.url || null,
+      demoId: state.lastInput.demoId || null,
+      strict: Boolean(state.lastInput.strict),
+    };
+    const payload = {
+      lastScan: state.lastScan,
+      lastInput: inputCopy,
+      activeSeverity: state.activeSeverity,
+      activeSubTab: state.activeSubTab,
+      selectedSkills: Array.from(state.selectedSkills),
+      findingsScope: state.findingsScope,
+    };
+    try {
+      sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore quota or storage restrictions
+    }
+  }
+
+  function updateUrlForScan(inputDescriptor) {
+    if (!window.history || typeof window.history.replaceState !== "function") {
+      return;
+    }
+    try {
+      const urlObj = new URL(window.location.href);
+      if (inputDescriptor && inputDescriptor.mode === "url" && inputDescriptor.url) {
+        urlObj.searchParams.set("url", inputDescriptor.url);
+        if (inputDescriptor.strict) {
+          urlObj.searchParams.set("strict", "1");
+        } else {
+          urlObj.searchParams.delete("strict");
+        }
+      } else {
+        urlObj.searchParams.delete("url");
+        urlObj.searchParams.delete("strict");
+      }
+      window.history.replaceState(null, "", urlObj.toString());
+    } catch {
+      // Ignore history API issues
+    }
+  }
+
+  function restoreSessionOrUrl() {
+    const params = new URLSearchParams(window.location.search);
+    const paramUrl = (params.get("url") || "").trim();
+    const paramStrict = params.get("strict") === "1" || params.get("strict") === "true";
+
+    let cached = null;
+    try {
+      const raw = sessionStorage.getItem(SESSION_STORAGE_KEY);
+      if (raw) {
+        cached = JSON.parse(raw);
+      }
+    } catch {
+      cached = null;
+    }
+
+    const canRestoreCache = Boolean(
+      cached &&
+      cached.lastScan &&
+      cached.lastInput &&
+      (
+        !paramUrl ||
+        (cached.lastInput.mode === "url" &&
+          cached.lastInput.url === paramUrl &&
+          Boolean(cached.lastInput.strict) === paramStrict)
+      )
+    );
+
+    if (canRestoreCache) {
+      state.lastScan = cached.lastScan;
+      state.lastInput = cached.lastInput;
+      state.activeSeverity = cached.activeSeverity || "ALL";
+      state.activeSubTab = cached.activeSubTab || "sanitize";
+      state.findingsScope = cached.findingsScope || null;
+      state.selectedSkills = new Set(Array.isArray(cached.selectedSkills) ? cached.selectedSkills : []);
+      if (cached.lastInput.mode === "url" && cached.lastInput.url) {
+        els.urlInput.value = cached.lastInput.url;
+        els.urlStrict.checked = Boolean(cached.lastInput.strict);
+      }
+      renderDossier(cached.lastScan, Boolean(cached.lastInput.strict), true);
+      switchSubTab(state.activeSubTab);
+      return;
+    }
+
+    if (paramUrl) {
+      switchSourceTab("url");
+      els.urlInput.value = paramUrl;
+      els.urlStrict.checked = paramStrict;
+      executeScanRequest(
+        `${API_BASE}/scan/url`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: paramUrl, strict: paramStrict }),
+        },
+        { mode: "url", url: paramUrl, strict: paramStrict }
+      );
     }
   }
 
@@ -573,6 +684,8 @@
       els.findingsSearch.value = "";
       els.filesSearch.value = "";
       renderDossier(data, inputDescriptor.strict);
+      updateUrlForScan(inputDescriptor);
+      saveSessionState();
       els.dossier.scrollIntoView({ behavior: "smooth", block: "start" });
     } catch (err) {
       showError(
@@ -618,7 +731,7 @@
     return `${names.slice(0, 3).join(", ")} +${names.length - 3} more`;
   }
 
-  function renderDossier(payload, isStrict) {
+  function renderDossier(payload, isStrict, preserveSelection) {
     const report = payload.report;
     const summary = payload.summary;
     const verdict = String(report.verdict || "PASS");
@@ -672,7 +785,9 @@
     els.metaLatency.textContent = `${summary.duration_ms} ms`;
     els.metaVersion.textContent = `v${report.scanner_version}`;
 
-    initMultiSkillSelection(detectedSkills);
+    if (!preserveSelection) {
+      initMultiSkillSelection(detectedSkills);
+    }
     renderSkillsSection(detectedSkills, repoLevelCount);
     renderTelemetry(report, summary);
     renderCapabilityDiff(report.capability_diff || []);
@@ -758,6 +873,7 @@
         }
         card.classList.toggle("is-selected", checkbox.checked);
         syncSelectionUi(detectedSkills);
+        saveSessionState();
       });
       label.appendChild(checkbox);
       const slugSpan = el("span", "skill-slug", skill.slug);
@@ -784,6 +900,7 @@
             label: skill.subpath,
           };
           renderFindingsList();
+          saveSessionState();
           els.findingsContainer.scrollIntoView({ behavior: "smooth", block: "nearest" });
         });
         card.appendChild(badgeBtn);
@@ -878,6 +995,7 @@
         }
         btn.classList.add("is-active");
         renderFindingsList();
+        saveSessionState();
       });
       els.severityFilterBar.appendChild(btn);
     }
@@ -1092,6 +1210,16 @@
       return;
     }
     hideError(els.sanitizeAlert);
+    if (input.mode === "upload" && (!input.uploadEntries || input.uploadEntries.length === 0)) {
+      showError(
+        els.sanitizeAlert,
+        els.sanitizeAlertTitle,
+        els.sanitizeAlertBody,
+        "Re-upload required",
+        "Re-upload the folder or archive to build a clean .zip after a page refresh."
+      );
+      return;
+    }
     const selectVal = els.sanitizeSkillSelect.value || null;
     let skillName = selectVal;
     let skillNames = overrideSkillNames || null;
@@ -1629,12 +1757,14 @@
       const skills = (state.lastScan && state.lastScan.summary && state.lastScan.summary.detected_skills) || [];
       initMultiSkillSelection(skills);
       renderSkillsSection(skills, Number((state.lastScan && state.lastScan.summary && state.lastScan.summary.repo_level_finding_count) || 0));
+      saveSessionState();
     });
 
     els.skillsSelectAllBtn.addEventListener("click", () => {
       const skills = (state.lastScan && state.lastScan.summary && state.lastScan.summary.detected_skills) || [];
       state.selectedSkills = new Set(skills.map((s) => s.slug));
       renderSkillsSection(skills, Number((state.lastScan && state.lastScan.summary && state.lastScan.summary.repo_level_finding_count) || 0));
+      saveSessionState();
     });
 
     els.skillsPreviewZipBtn.addEventListener("click", () => {
@@ -1653,12 +1783,14 @@
     els.filterRepoFindingsBtn.addEventListener("click", () => {
       state.findingsScope = { mode: "repo", label: "repo-level files outside skill folders" };
       renderFindingsList();
+      saveSessionState();
       els.findingsContainer.scrollIntoView({ behavior: "smooth", block: "nearest" });
     });
 
     els.findingsScopeClearBtn.addEventListener("click", () => {
       state.findingsScope = null;
       renderFindingsList();
+      saveSessionState();
     });
 
     els.sanitizePreviewBtn.addEventListener("click", () => runSanitizeRequest(true));
@@ -1668,9 +1800,17 @@
   const brandLink = document.querySelector(".brand-wrap");
   if (brandLink) {
     brandLink.setAttribute("href", BASE_PATH || "/");
+    brandLink.addEventListener("click", () => {
+      try {
+        sessionStorage.removeItem(SESSION_STORAGE_KEY);
+      } catch {
+        // Ignore storage errors
+      }
+    });
   }
 
   initTheme();
   wireEvents();
   loadHealth();
+  restoreSessionOrUrl();
 })();
