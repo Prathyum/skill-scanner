@@ -15,8 +15,8 @@
   <meta name="twitter:title" content="skill-scanner | Scan AI agent skills safely">
   <meta name="twitter:description" content="Audit agent skills for prompt injection, hidden Unicode, hooks, and unsafe scripts, then download a verified clean .zip.">
   <link rel="icon" href="/skill-scanner/favicon.svg?v=2" type="image/svg+xml">
-  <link rel="stylesheet" href="/skill-scanner/styles.css?v=4">
-  <script src="/skill-scanner/app.js?v=5" defer></script>
+  <link rel="stylesheet" href="/skill-scanner/styles.css?v=5">
+  <script src="/skill-scanner/app.js?v=6" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -77,16 +77,8 @@
           <div class="form-controls">
             <label class="checkbox-label">
               <input type="checkbox" id="url-strict-checkbox">
-              <span>Block WARN findings (exit 20)</span>
+              <span>Strict mode: treat warnings as blocked</span>
             </label>
-            <div class="sample-chips">
-              <span class="muted-label">Try:</span>
-              <button
-                type="button"
-                class="chip-btn"
-                data-sample-url="https://github.com/Prathyum/skill-scanner/tree/main/adapters/skill/skill-scanner"
-              >skill-scanner adapter</button>
-            </div>
           </div>
         </form>
       </div>
@@ -127,29 +119,46 @@
         </div>
       </div>
 
-      <div class="demo-bar" aria-label="Popular example skills">
-        <div class="demo-group">
-          <span class="muted-label">Examples:</span>
-          <button
-            type="button"
-            class="demo-btn demo-pass"
-            data-sample-scan-url="https://github.com/multica-ai/andrej-karpathy-skills/tree/main/skills/karpathy-guidelines"
-            title="multica-ai/andrej-karpathy-skills (PASS)"
-          >karpathy-guidelines <span class="demo-tag">PASS</span></button>
-          <button
-            type="button"
-            class="demo-btn demo-warn"
-            data-sample-scan-url="https://github.com/anthropics/skills/tree/main/skills/webapp-testing"
-            title="anthropics/skills (WARN)"
-          >webapp-testing <span class="demo-tag">WARN</span></button>
-          <button
-            type="button"
-            class="demo-btn demo-block"
-            data-sample-scan-url="https://github.com/obra/superpowers/tree/main"
-            title="obra/superpowers (BLOCK)"
-          >superpowers <span class="demo-tag">BLOCK</span></button>
+      <div class="demo-bar" aria-label="Sample GitHub skills">
+        <div class="demo-bar-head">
+          <span class="demo-bar-label">No link handy? Try a real GitHub repo:</span>
+          <span class="retention-note">In-memory scan. Files are never saved to disk.</span>
         </div>
-        <span class="retention-note">In-memory scan. Files are never saved to disk.</span>
+        <div class="demo-cards">
+          <button
+            type="button"
+            class="demo-btn demo-card demo-pass"
+            data-sample-scan-url="https://github.com/multica-ai/andrej-karpathy-skills/tree/main/skills/karpathy-guidelines"
+          >
+            <span class="demo-card-top">
+              <span class="demo-card-title">karpathy-guidelines</span>
+              <span class="demo-badge is-pass">Safe</span>
+            </span>
+            <span class="demo-card-sub">0 issues found · ready to use</span>
+          </button>
+          <button
+            type="button"
+            class="demo-btn demo-card demo-warn"
+            data-sample-scan-url="https://github.com/anthropics/skills/tree/main/skills/webapp-testing"
+          >
+            <span class="demo-card-top">
+              <span class="demo-card-title">webapp-testing</span>
+              <span class="demo-badge is-warn">Review</span>
+            </span>
+            <span class="demo-card-sub">2 warnings · cleanable to .zip</span>
+          </button>
+          <button
+            type="button"
+            class="demo-btn demo-card demo-block"
+            data-sample-scan-url="https://github.com/obra/superpowers/tree/main"
+          >
+            <span class="demo-card-top">
+              <span class="demo-card-title">superpowers</span>
+              <span class="demo-badge is-block">Risky</span>
+            </span>
+            <span class="demo-card-sub">15 skills · strip unsafe hooks</span>
+          </button>
+        </div>
       </div>
 
       <div class="alert-banner is-hidden" id="intake-error" role="alert" aria-live="polite">
