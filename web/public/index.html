@@ -4,11 +4,11 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
-  <meta name="description" content="Check AI agent skills, MCP configs, hooks, and GitHub bundles before installing them. Browse 80+ pre-scanned engineering, UI/UX, and marketing skills or audit any repo live.">
+  <meta name="description" content="Check AI agent skills, MCP configs, hooks, and GitHub bundles in memory before anything reads or runs them. Inspect findings, strip risks, and download a verified clean .zip.">
   <title>skill-scanner | Scan agent skills safely</title>
   <link rel="canonical" href="https://prathyum.com/skill-scanner">
   <meta property="og:title" content="skill-scanner | Scan AI agent skills before they run">
-  <meta property="og:description" content="Quarantine-scan GitHub skill bundles, folders, and archives in memory. Browse pre-scanned engineering, UI/UX, copywriting, growth, and cloud skills.">
+  <meta property="og:description" content="Quarantine-scan GitHub skill bundles, folders, and archives in memory. Catch prompt injection, hidden Unicode, hooks, and unsafe scripts before installing.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://prathyum.com/skill-scanner">
   <meta name="twitter:card" content="summary">
@@ -30,7 +30,6 @@
         </a>
         <nav class="site-nav" aria-label="Primary navigation">
           <a class="nav-link" href="#intake-card">Scanner</a>
-          <a class="nav-link" href="#directory-section">Directory</a>
           <a class="nav-link" href="#how-it-works">How it works</a>
         </nav>
       </div>
@@ -45,9 +44,8 @@
   <main class="page-shell" id="main-content">
     <section class="intro-band" aria-labelledby="hero-heading">
       <h1 id="hero-heading" class="hero-title">Check agent skills before anything reads or runs them.</h1>
-      <p class="hero-lead">Paste a GitHub URL, drop a folder, or pick from popular verified skills below. Scans run in memory and installers never execute.</p>
+      <p class="hero-lead">Paste a GitHub URL or drop a folder to inspect it in memory. Git hooks and installers never run, and you can export a stripped, re-scanned .zip.</p>
       <div class="hero-metrics" id="hero-metrics" aria-label="Platform capabilities">
-        <span class="hero-metric mono-text" id="metric-catalog-count">81 curated skills</span>
         <span class="hero-metric">In-memory quarantine</span>
         <span class="hero-metric">Static, AST &amp; Unicode checks</span>
         <span class="hero-metric">Re-verified clean .zip</span>
@@ -406,50 +404,10 @@
       </section>
     </section>
 
-    <section class="directory-section" id="directory-section" aria-labelledby="directory-heading">
-      <div class="directory-head">
-        <div>
-          <h2 id="directory-heading" class="directory-title">Verified skills directory</h2>
-          <p class="directory-sub">Popular skills for software engineering, UI/UX design, copywriting, growth, and cloud, pre-scanned against static, AST, and Unicode rules. Select any card to run a live scan.</p>
-        </div>
-        <span class="mono-text muted-count" id="directory-summary-count">Loading catalog…</span>
-      </div>
-
-      <div class="directory-toolbar">
-        <div class="directory-search-row">
-          <label for="directory-search" class="sr-only">Search curated agent skills</label>
-          <input
-            id="directory-search"
-            type="search"
-            placeholder="Search skills by name, repo, or workflow (press /)…"
-            autocomplete="off"
-            spellcheck="false"
-          >
-          <div class="directory-right-controls">
-            <div class="verdict-filter-group" id="directory-verdicts" role="group" aria-label="Filter directory by verdict"></div>
-            <label for="directory-sort" class="sr-only">Sort skills</label>
-            <select id="directory-sort" aria-label="Sort directory skills">
-              <option value="featured">Featured</option>
-              <option value="safest">Safest first</option>
-              <option value="riskiest">Riskiest first</option>
-              <option value="az">Name (A-Z)</option>
-            </select>
-          </div>
-        </div>
-        <div class="category-tabs" id="directory-categories" role="group" aria-label="Filter directory by category"></div>
-      </div>
-
-      <div class="catalog-grid" id="directory-grid"></div>
-
-      <div class="directory-footer">
-        <button type="button" class="btn btn-secondary is-hidden" id="directory-toggle-all-btn">Show all skills</button>
-      </div>
-    </section>
-
     <section class="how-section" id="how-it-works" aria-labelledby="how-heading">
       <div class="how-head">
-        <h2 id="how-heading" class="directory-title">How quarantine scanning works</h2>
-        <p class="directory-sub">Built for agent ecosystems (Claude Code, Codex CLI, Cursor, Antigravity, Gemini CLI) where reading an untrusted markdown or hook file can steer tool calls.</p>
+        <h2 id="how-heading" class="how-title">How quarantine scanning works</h2>
+        <p class="how-sub">Built for agent ecosystems (Claude Code, Codex CLI, Cursor, Antigravity, Gemini CLI) where reading an untrusted markdown or hook file can steer tool calls.</p>
       </div>
       <div class="how-grid">
         <article class="how-card">
@@ -476,7 +434,7 @@
       <span class="muted-label">skill-scanner · Zero-execution agent skill security workbench</span>
       <div class="footer-links">
         <a href="#intake-card">Scanner</a>
-        <a href="#directory-section">Directory</a>
+        <a href="#how-it-works">How it works</a>
         <a href="https://github.com/Prathyum/skill-scanner" target="_blank" rel="noopener noreferrer">Source on GitHub</a>
       </div>
     </div>

@@ -48,7 +48,7 @@
       ]
     },
     {
-      "source": "/(catalog\\.json|styles\\.css|app\\.js|favicon\\.svg)",
+      "source": "/(styles\\.css|app\\.js|favicon\\.svg)",
       "headers": [
         {
           "key": "Cache-Control",
