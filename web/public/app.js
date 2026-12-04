@@ -4,6 +4,8 @@
   "use strict";
 
   const THEME_STORAGE_KEY = "skill-scanner-theme";
+  const BASE_PATH = window.location.pathname.startsWith("/skill-scanner") ? "/skill-scanner" : "";
+  const API_BASE = `${BASE_PATH}/api`;
   const SEVERITY_ORDER = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"];
   const VOLATILE_GIT_PREFIXES = [".git/objects/", ".git/logs/", ".git/refs/", ".git/info/"];
   const VOLATILE_GIT_FILES = new Set([
@@ -888,7 +890,7 @@
     try {
       let resp;
       if (input.mode === "url") {
-        resp = await fetch("/api/sanitize/url", {
+        resp = await fetch(`${API_BASE}/sanitize/url`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -899,7 +901,7 @@
           }),
         });
       } else if (input.mode === "demo") {
-        resp = await fetch(`/api/sanitize/demo/${encodeURIComponent(input.demoId)}`, {
+        resp = await fetch(`${API_BASE}/sanitize/demo/${encodeURIComponent(input.demoId)}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -914,7 +916,7 @@
           allow_warn: allowWarn,
           dry_run: dryRun,
         });
-        resp = await fetch("/api/sanitize/upload", {
+        resp = await fetch(`${API_BASE}/sanitize/upload`, {
           method: "POST",
           body: fd,
         });
@@ -1138,7 +1140,7 @@
 
   async function loadHealth() {
     try {
-      const resp = await fetch("/api/health");
+      const resp = await fetch(`${API_BASE}/health`);
       if (!resp.ok) {
         return;
       }
@@ -1182,7 +1184,7 @@
       const url = els.urlInput.value.trim();
       const strict = Boolean(els.urlStrict.checked);
       executeScanRequest(
-        "/api/scan/url",
+        `${API_BASE}/scan/url`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1205,7 +1207,7 @@
         const strict = state.activeSourceTab === "upload" ? Boolean(els.uploadStrict.checked) : Boolean(els.urlStrict.checked);
         const query = strict ? "?strict=true" : "";
         executeScanRequest(
-          `/api/scan/demo/${encodeURIComponent(demoId)}${query}`,
+          `${API_BASE}/scan/demo/${encodeURIComponent(demoId)}${query}`,
           { method: "POST" },
           { mode: "demo", demoId, strict }
         );
@@ -1263,7 +1265,7 @@
       const entries = state.stagedUpload.entries;
       const fd = buildUploadFormData(entries, { strict });
       executeScanRequest(
-        "/api/scan/upload",
+        `${API_BASE}/scan/upload`,
         { method: "POST", body: fd },
         { mode: "upload", uploadEntries: entries, strict }
       );
@@ -1347,6 +1349,11 @@
 
     els.sanitizePreviewBtn.addEventListener("click", () => runSanitizeRequest(true));
     els.sanitizeDownloadBtn.addEventListener("click", () => runSanitizeRequest(false));
+  }
+
+  const brandLink = document.querySelector(".brand-wrap");
+  if (brandLink) {
+    brandLink.setAttribute("href", BASE_PATH || "/");
   }
 
   initTheme();

@@ -8,8 +8,8 @@
   },
   "rewrites": [
     {
-      "source": "/api/(.*)",
-      "destination": "/api/index.py"
+      "source": "/skill-scanner/((?!api/).*)",
+      "destination": "/$1"
     }
   ],
   "headers": [

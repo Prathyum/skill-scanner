@@ -331,4 +331,5 @@ async def sanitize_demo(
 
 
 if PUBLIC_DIR.is_dir():
+    app.mount("/skill-scanner", StaticFiles(directory=str(PUBLIC_DIR), html=True), name="public-subpath")
     app.mount("/", StaticFiles(directory=str(PUBLIC_DIR), html=True), name="public")
