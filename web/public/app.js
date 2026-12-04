@@ -1201,15 +1201,23 @@
       });
     }
 
-    for (const demoBtn of document.querySelectorAll("[data-demo]")) {
-      demoBtn.addEventListener("click", () => {
-        const demoId = demoBtn.getAttribute("data-demo");
-        const strict = state.activeSourceTab === "upload" ? Boolean(els.uploadStrict.checked) : Boolean(els.urlStrict.checked);
-        const query = strict ? "?strict=true" : "";
+    for (const sampleBtn of document.querySelectorAll("[data-sample-scan-url]")) {
+      sampleBtn.addEventListener("click", () => {
+        const sampleUrl = sampleBtn.getAttribute("data-sample-scan-url") || "";
+        if (!sampleUrl) {
+          return;
+        }
+        switchSourceTab("url");
+        els.urlInput.value = sampleUrl;
+        const strict = Boolean(els.urlStrict.checked);
         executeScanRequest(
-          `${API_BASE}/scan/demo/${encodeURIComponent(demoId)}${query}`,
-          { method: "POST" },
-          { mode: "demo", demoId, strict }
+          `${API_BASE}/scan/url`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ url: sampleUrl, strict }),
+          },
+          { mode: "url", url: sampleUrl, strict }
         );
       });
     }

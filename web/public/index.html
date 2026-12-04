@@ -108,12 +108,27 @@
         </div>
       </div>
 
-      <div class="demo-bar" aria-label="Built-in demonstration targets">
+      <div class="demo-bar" aria-label="Popular example skills">
         <div class="demo-group">
-          <span class="muted-label">Demos:</span>
-          <button type="button" class="demo-btn demo-pass" data-demo="clean">Clean skill</button>
-          <button type="button" class="demo-btn demo-warn" data-demo="warn">Risky bundle</button>
-          <button type="button" class="demo-btn demo-block" data-demo="malicious">Blocked attack</button>
+          <span class="muted-label">Examples:</span>
+          <button
+            type="button"
+            class="demo-btn demo-pass"
+            data-sample-scan-url="https://github.com/multica-ai/andrej-karpathy-skills/tree/main/skills/karpathy-guidelines"
+            title="multica-ai/andrej-karpathy-skills (PASS)"
+          >karpathy-guidelines</button>
+          <button
+            type="button"
+            class="demo-btn demo-warn"
+            data-sample-scan-url="https://github.com/anthropics/skills/tree/main/skills/webapp-testing"
+            title="anthropics/skills (WARN)"
+          >webapp-testing</button>
+          <button
+            type="button"
+            class="demo-btn demo-block"
+            data-sample-scan-url="https://github.com/obra/superpowers/tree/main"
+            title="obra/superpowers (BLOCK)"
+          >superpowers</button>
         </div>
         <span class="retention-note">Runs in memory. Nothing is saved to disk.</span>
       </div>
