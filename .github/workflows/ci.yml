@@ -42,11 +42,11 @@ jobs:
         run: |
           uv build --all-packages --out-dir dist-ci
           uv run python -c "from fastapi.testclient import TestClient; from web.api.index import app; c = TestClient(app); assert c.get('/api/health').status_code == 200; assert c.get('/skill-scanner/api/health').status_code == 200"
-          uv run --with playwright playwright install chromium
-          uv run --with playwright python -m unittest tests/test_browser_e2e.py -v
+          uv run --with playwright==1.65.3 playwright install chromium
+          uv run --with playwright==1.65.3 python -m unittest tests/test_browser_e2e.py -v
 
       - name: Audit dependencies for known advisories
         if: matrix.os == 'ubuntu-latest'
         run: |
           uv export --locked --all-packages --no-emit-workspace --format requirements-txt --no-hashes -o requirements-ci.txt
-          uvx pip-audit -r requirements-ci.txt --no-deps
+          uvx pip-audit==2.10.1 -r requirements-ci.txt --no-deps

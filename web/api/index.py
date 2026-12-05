@@ -507,10 +507,12 @@ async def _run_bounded(
             if not state["entered"]:
                 state["abandoned"] = True
                 cleanup_here = True
-        if cleanup_here and tmp_dir is not None:
-            tmp_dir.cleanup()
-        # Release concurrency capacity immediately on deadline expiry so an expired worker cannot pin a slot.
-        _release_once()
+        if cleanup_here:
+            try:
+                if tmp_dir is not None:
+                    tmp_dir.cleanup()
+            finally:
+                _release_once()
         raise
     except BaseException:
         cleanup_here = False
@@ -518,9 +520,12 @@ async def _run_bounded(
             if not state["entered"]:
                 state["abandoned"] = True
                 cleanup_here = True
-        if cleanup_here and tmp_dir is not None:
-            tmp_dir.cleanup()
-        _release_once()
+        if cleanup_here:
+            try:
+                if tmp_dir is not None:
+                    tmp_dir.cleanup()
+            finally:
+                _release_once()
         raise
 
 

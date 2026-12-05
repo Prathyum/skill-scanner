@@ -41,6 +41,8 @@ _UNSAFE_STRIP_DIRS = {"hooks", "rules", ".git", "node_modules", ".venv", "__pyca
 _CORE_REFUSAL_RULES = {"INJ-03", "INJ-04", "SH-01", "SH-02", "EXF-01", "EXF-02"}
 _SLUG_RE = re.compile(r"[^a-zA-Z0-9._-]+")
 _VALID_SKILL_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
+ROOT_CANDIDATE_ID = "__root__"
+_EPHEMERAL_DIR_PREFIXES = ("skill-scan-", "skill-web-", "skill-safe-", "skill-scanner-", "tmp")
 
 
 class SanitizeError(Exception):
@@ -221,9 +223,8 @@ class _SkillCandidateRecord:
     final_slug: str
 
     def to_public(self) -> dict[str, str]:
-        # Root SKILL.md bundles have subpath ".", so keep id as final_slug to
-        # preserve a safe, non-traversal selector identifier across CLI/API/UI.
-        candidate_id = self.final_slug if self.rel_subpath == "." else self.rel_subpath
+        # Separate stable root identity ("__root__") from output slug across CLI/API/UI.
+        candidate_id = ROOT_CANDIDATE_ID if self.rel_subpath == "." else self.rel_subpath
         return {
             "id": candidate_id,
             "subpath": self.rel_subpath,
@@ -248,6 +249,9 @@ def _collect_candidate_records(
         has_explicit_name = "name" in fm and fm["name"] is not None
         declared_name = str(fm["name"]).strip() if has_explicit_name else ""
         dir_name = root_resolved.name if rel_subpath == "." else Path(rel_subpath).name
+        if rel_subpath == "." and not has_explicit_name:
+            if dir_name.startswith(_EPHEMERAL_DIR_PREFIXES) or dir_name in {"bundle", "clean"}:
+                dir_name = "root-skill"
         is_hidden_mirror = any(part.startswith(".") for part in rel_parts)
         base_slug = _derive_safe_slug(
             declared_name,
@@ -471,6 +475,10 @@ def _select_candidate(
 
     if skill_name is not None:
         cleaned = _validate_skill_selector(skill_name)
+        if cleaned == ROOT_CANDIDATE_ID:
+            root_matches = [c for c in candidates if c["subpath"] == "."]
+            if len(root_matches) == 1:
+                return root_matches[0]
         exact_id = [c for c in candidates if c["id"] == cleaned]
         if not exact_id:
             exact_id = [c for c in candidates if c["id"].lower() == cleaned.lower()]

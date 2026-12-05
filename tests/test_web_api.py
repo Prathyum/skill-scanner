@@ -856,7 +856,8 @@ class WebApiTests(unittest.TestCase):
         skills = body["summary"]["detected_skills"]
         self.assertEqual(len(skills), 1)
         self.assertEqual(skills[0]["subpath"], ".")
-        self.assertEqual(skills[0]["id"], "karpathy-guidelines")
+        self.assertEqual(skills[0]["id"], "__root__")
+        self.assertEqual(skills[0]["slug"], "karpathy-guidelines")
 
         preview = self.client.post(
             "/api/sanitize/url",
@@ -1054,8 +1055,11 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 504)
         self.assertEqual(resp.json()["code"], "scan_timeout")
         self.assertTrue(stage_reached.wait(timeout=1.0))
-        # Give worker thread a moment to reach check_deadline("post-scan") and exit
-        threading.Event().wait(0.08)
+        deadline_ev = threading.Event()
+        for _ in range(50):
+            if scan_limiter.active_count == 0:
+                break
+            deadline_ev.wait(0.02)
         self.assertFalse(next_stage_called.is_set())
         self.assertEqual(scan_limiter.active_count, 0)
 
@@ -1124,7 +1128,7 @@ class WebApiTests(unittest.TestCase):
         manifest = preview.json()
         digest = manifest["preview_digest"]
         self.assertRegex(digest, r"^[0-9a-f]{64}$")
-        self.assertEqual(manifest["included_skill_ids"], ["release-notes"])
+        self.assertEqual(manifest["included_skill_ids"], ["__root__"])
 
         # Matching expected_preview_digest succeeds with header
         ok_zip = self.client.post(
@@ -1373,7 +1377,8 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(stage_timeout.json()["code"], "scan_timeout")
         self.assertEqual(scan_limiter.active_count, 0)
 
-        # Timed-out worker cannot retain concurrency slot while unwinding
+        # While a timed-out worker is still running, capacity stays reserved until it stops (#38)
+        os.environ["SKILL_SCANNER_MAX_CONCURRENT_SCANS"] = "1"
         target_seen: dict[str, Path] = {}
         worker_started = threading.Event()
         release_worker = threading.Event()
@@ -1387,7 +1392,16 @@ class WebApiTests(unittest.TestCase):
             worker_finished.set()
             return {"ok": True}
 
+        orig_release = scan_limiter.release
+        release_calls = 0
+
+        def counting_release() -> None:
+            nonlocal release_calls
+            release_calls += 1
+            orig_release()
+
         with (
+            mock.patch.object(scan_limiter, "release", side_effect=counting_release),
             mock.patch.object(web_index, "SCAN_TIMEOUT_SECONDS", 0.05),
             mock.patch.object(web_index, "run_scan_sync", side_effect=stuck_scan),
         ):
@@ -1396,24 +1410,32 @@ class WebApiTests(unittest.TestCase):
                 files=[("files", ("SKILL.md", b"---\nname: stuck\ndescription: x\n---\n", "text/markdown"))],
                 data={"paths": ["SKILL.md"]},
             )
-        self.assertEqual(timed_out.status_code, 504)
-        self.assertTrue(worker_started.wait(timeout=1.0))
-        self.assertEqual(scan_limiter.active_count, 0)
+            self.assertEqual(timed_out.status_code, 504)
+            self.assertTrue(worker_started.wait(timeout=1.0))
+            self.assertEqual(scan_limiter.active_count, 1)
+            self.assertEqual(release_calls, 0)
+            self.assertTrue(target_seen["path"].exists())
 
-        # Follow-up scan succeeds immediately even before stuck worker unwinds
+            # Saturated admission rejects new live work while expired worker is still running
+            oversubscribed = self.client.post("/api/scan/demo/clean")
+            self.assertEqual(oversubscribed.status_code, 503)
+            self.assertEqual(oversubscribed.json()["code"], "service_unavailable")
+
+            # Once worker stops, cleanup and single release complete and capacity reopens
+            release_worker.set()
+            self.assertTrue(worker_finished.wait(timeout=3.0))
+            deadline_ev = threading.Event()
+            for _ in range(50):
+                if scan_limiter.active_count == 0 and not target_seen["path"].exists():
+                    break
+                deadline_ev.wait(0.02)
+            self.assertFalse(target_seen["path"].exists())
+            self.assertEqual(scan_limiter.active_count, 0)
+            self.assertEqual(release_calls, 1)
+
         os.environ["SKILL_SCANNER_TIMEOUT_SECONDS"] = "5.0"
         follow_up = self.client.post("/api/scan/demo/clean")
         self.assertEqual(follow_up.status_code, 200)
-
-        release_worker.set()
-        self.assertTrue(worker_finished.wait(timeout=3.0))
-        deadline_ev = threading.Event()
-        for _ in range(50):
-            if not target_seen["path"].exists():
-                break
-            deadline_ev.wait(0.02)
-        self.assertFalse(target_seen["path"].exists())
-        self.assertEqual(scan_limiter.active_count, 0)
 
     def test_fetch_error_responses_redact_url_query_and_fragment(self) -> None:
         def failing_opener(url: str, headers: dict[str, str], timeout: float) -> _FakeHTTPResponse:
@@ -1456,6 +1478,63 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(non_https.status_code, 400)
         self.assertNotIn("harmless-query-marker", non_https.text)
         self.assertNotIn("frag-marker", non_https.text)
+
+    def test_unnamed_root_skill_stable_id_and_deterministic_slug_on_both_mounts(self) -> None:
+        unnamed_tgz = make_targz_bytes(
+            {
+                "SKILL.md": (
+                    "---\n"
+                    "description: Root guide without explicit frontmatter name.\n"
+                    "---\n\n"
+                    "# Unnamed Guide\n"
+                )
+            },
+            prefix="unnamed-root-1234/",
+        )
+        app.state.url_resolver = _public_dns_resolver
+        app.state.url_opener = lambda _url, _headers, _timeout: _FakeHTTPResponse(unnamed_tgz)
+
+        for api_prefix in ("/api", "/skill-scanner/api"):
+            with self.subTest(api_prefix=api_prefix):
+                scan = self.client.post(
+                    f"{api_prefix}/scan/url",
+                    json={"url": "https://github.com/acme/unnamed-root/tree/main"},
+                )
+                self.assertEqual(scan.status_code, 200)
+                body = scan.json()
+                skills = body["summary"]["detected_skills"]
+                self.assertEqual(len(skills), 1)
+                self.assertEqual(skills[0]["id"], "__root__")
+                self.assertEqual(skills[0]["slug"], "root-skill")
+                self.assertEqual(skills[0]["subpath"], ".")
+
+                preview = self.client.post(
+                    f"{api_prefix}/sanitize/url",
+                    json={
+                        "url": "https://github.com/acme/unnamed-root/tree/main",
+                        "skill_name": skills[0]["id"],
+                        "dry_run": True,
+                        "expected_bundle_sha256": body["report"]["bundle_sha256"],
+                    },
+                )
+                self.assertEqual(preview.status_code, 200)
+                pjson = preview.json()
+                self.assertEqual(pjson["skill_name"], "root-skill")
+                self.assertEqual(pjson["selected_id"], "__root__")
+
+                dl = self.client.post(
+                    f"{api_prefix}/sanitize/url",
+                    json={
+                        "url": "https://github.com/acme/unnamed-root/tree/main",
+                        "skill_name": skills[0]["id"],
+                        "dry_run": False,
+                        "expected_bundle_sha256": body["report"]["bundle_sha256"],
+                        "expected_preview_digest": pjson["preview_digest"],
+                    },
+                )
+                self.assertEqual(dl.status_code, 200)
+                with zipfile.ZipFile(io.BytesIO(dl.content), "r") as zf:
+                    self.assertEqual(zf.namelist(), ["root-skill/SKILL.md"])
 
 
 if __name__ == "__main__":

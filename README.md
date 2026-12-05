@@ -12,7 +12,7 @@
     <img src="https://img.shields.io/badge/Output-Text%20%7C%20JSON%20%7C%20SARIF%202.1.0-1f5ea8?style=flat-square" alt="Output Formats">
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-4a586e?style=flat-square" alt="License: Apache 2.0"></a>
   </p>
-  <p><a href="https://prathyum.com/skill-scanner"><strong>Scan a skill online now</strong></a> (runs in memory, exports a clean .zip) or <a href="#quick-start-cli">run the CLI locally</a>.</p>
+  <p><a href="https://prathyum.com/skill-scanner"><strong>Scan a skill online now</strong></a> (zero-execution static checks, exports a clean .zip) or <a href="#quick-start-cli">run the CLI locally</a>.</p>
 </div>
 
 ---
@@ -28,7 +28,7 @@ Paste any public GitHub skill URL or drop a local folder at **[prathyum.com/skil
 - **Risk dossier:** Score (`0-100`), clickable severity filters, dynamic capability diffs, and `CRITICAL`-first findings.
 - **Selective `.zip` cleaning:** Pick clean skills from multi-skill repos, strip hooks/rules/binaries, preview diffs, and download a re-scanned `.zip`.
 - **Portable exports:** Print/PDF, HTML, Markdown, SARIF `2.1.0`, or raw JSON.
-- **Ephemeral staging & strict CSP:** Uploads stage briefly in isolated temporary storage during inspection and delete automatically once finished, `sessionStorage` strips bulky exports while keeping clean URLs, and the UI runs with zero `innerHTML` and strict CSP.
+- **Ephemeral staging & strict CSP:** Uploads stage briefly in isolated temporary storage during inspection and delete automatically once finished, `sessionStorage` strips bulky exports, finding messages/snippets, and URL query strings while retaining recovery metadata, and the UI runs with zero `innerHTML` and strict CSP.
 
 ## Quick start (CLI)
 
@@ -87,7 +87,7 @@ Findings: None
 2. **Inventory:** Indexes every file across docs, code, hooks, MCP configs, and `.git/hooks/` into one deterministic `bundle_sha256`, skipping volatile git objects and `__pycache__`.
 3. **Static analyzers:** Inspects Markdown prose, Python AST (`ast.parse`), shell scripts, fenced shell blocks, JavaScript/TypeScript files, `package.json`, and harness configs offline with zero execution.
 4. **Capability diff:** Compares `SKILL.md` frontmatter against observed network hosts, env vars, hooks, and MCP servers (`CAP-01`), then generates a Unicode-stripped `review_brief`.
-5. **Verdict & receipts:** Scores deduplicated findings (`0-100`), assigns `PASS` (`0`), `WARN` (`10`), or `BLOCK` (`20`), and records a 7-day SHA-256 receipt.
+5. **Verdict & receipts:** Scores deduplicated findings (`0-100`), assigns `PASS` (`0`), `WARN` (`10`), or `BLOCK` (`20`), and records a 7-day SHA-256 receipt (human approvals carry an independent 7-day expiry that rescans do not extend).
 
 ## What it catches
 

@@ -149,9 +149,22 @@ class BrowserE2ETests(unittest.TestCase):
                     "description: Runs a shell check script.\n"
                     "---\n\nRun scripts/check.py.\n"
                 ),
-                "scripts/check.py": "import subprocess\nsubprocess.run('echo ok', shell=True)\n",
+                "scripts/check.py": (
+                    "import subprocess\n"
+                    "subprocess.run('echo MARKER_FINDING_41_XYZ', shell=True)\n"
+                ),
             },
             prefix="acme-warn-tool-2222/",
+        )
+        self.unnamed_root_tgz = _make_targz_bytes(
+            {
+                "SKILL.md": (
+                    "---\n"
+                    "description: Unnamed root guide without explicit name.\n"
+                    "---\n\n# Unnamed Root\n"
+                )
+            },
+            prefix="acme-unnamed-root-4444/",
         )
         self.multi_tgz = _make_targz_bytes(
             {
@@ -187,12 +200,21 @@ class BrowserE2ETests(unittest.TestCase):
             }
         )
 
+        self.delayed_entered = threading.Event()
+        self.delayed_release = threading.Event()
+
         def deterministic_opener(url: str, headers: dict[str, str], timeout: float) -> _FakeHTTPResponse:
             del headers, timeout
             if "acme/root-guide" in url:
                 return _FakeHTTPResponse(self.root_tgz)
+            if "acme/unnamed-root" in url:
+                return _FakeHTTPResponse(self.unnamed_root_tgz)
             if "acme/warn-tool" in url:
                 return _FakeHTTPResponse(self.warn_tgz)
+            if "acme/delayed-clear" in url:
+                self.delayed_entered.set()
+                self.delayed_release.wait(timeout=5.0)
+                return _FakeHTTPResponse(self.root_tgz)
             if "acme/multi-repo" in url:
                 return _FakeHTTPResponse(self.multi_tgz)
             if "variant=one" in url:
@@ -279,13 +301,32 @@ class BrowserE2ETests(unittest.TestCase):
             with zipfile.ZipFile(dl_path, "r") as zf:
                 self.assertTrue(any(name.endswith("SKILL.md") for name in zf.namelist()))
 
-            # 4. Strict mode escalation reason (#26)
+            # 3b. Unnamed root SKILL.md scan, preview & .zip download (#39)
+            page.locator("#url-input").fill("https://github.com/acme/unnamed-root/tree/main")
+            with page.expect_response(lambda r: "/api/scan/url" in r.url and r.status == 200):
+                page.locator("#url-scan-btn").click()
+            page.wait_for_function(
+                "() => (document.getElementById('single-skill-badge')?.textContent || '').includes('root-skill')"
+            )
+            page.locator("#sanitize-preview-btn").click()
+            page.locator("#preview-download-btn").wait_for(state="visible")
+            with page.expect_download() as dl_unnamed:
+                page.locator("#preview-download-btn").click()
+            self.assertEqual(dl_unnamed.value.suggested_filename, "root-skill-sanitized.zip")
+
+            # 4. Finding minimization (#41) + Strict mode escalation reason (#26)
             page.locator("#url-strict-checkbox").check()
             page.locator("#url-input").fill("https://github.com/acme/warn-tool/tree/main")
             page.locator("#url-scan-btn").click()
             page.locator("#verdict-reason").wait_for(state="visible")
             self.assertIn("FINAL VERDICT: BLOCK", page.locator("#report-verdict-stamp").inner_text())
             self.assertIn("Strict mode", page.locator("#verdict-reason").inner_text())
+            self.assertIn("MARKER_FINDING_41_XYZ", page.locator("#findings-container").inner_text())
+            warn_session = page.evaluate("sessionStorage.getItem('skill-scanner-session-v1') || ''")
+            self.assertNotIn("MARKER_FINDING_41_XYZ", warn_session)
+            page.reload(wait_until="networkidle")
+            page.locator(".findings-minimized-banner").wait_for(state="visible")
+            self.assertNotIn("MARKER_FINDING_41_XYZ", page.locator("#findings-container").inner_text())
             page.locator("#url-strict-checkbox").uncheck()
 
             # 5. Multi-skill stale preview invalidation (#24) & repo-named export + Escape disclosure (#28, #29)
@@ -384,7 +425,22 @@ class BrowserE2ETests(unittest.TestCase):
             self.assertEqual(page.locator("#tab-url").get_attribute("aria-selected"), "true")
             self.assertTrue(page.evaluate("document.activeElement && document.activeElement.id === 'url-input'"))
 
-            # 8. Mobile viewports 320px & 390px: compact header <= 80px, 0px overflow, readable capability rows (#30)
+            # 8. Clear report cancels in-flight scan and stays cleared across reload (#40)
+            self.delayed_entered.clear()
+            self.delayed_release.clear()
+            page.locator("#url-input").fill("https://github.com/acme/delayed-clear/tree/main")
+            page.locator("#url-scan-btn").click()
+            self.assertTrue(self.delayed_entered.wait(timeout=3.0))
+            page.locator("#clear-report-btn").click()
+            self.assertTrue(page.locator("#report-dossier").is_hidden())
+            self.delayed_release.set()
+            page.wait_for_timeout(150)
+            self.assertTrue(page.locator("#report-dossier").is_hidden())
+            self.assertIsNone(page.evaluate("sessionStorage.getItem('skill-scanner-session-v1')"))
+            page.reload(wait_until="networkidle")
+            self.assertTrue(page.locator("#report-dossier").is_hidden())
+
+            # 9. Mobile viewports 320px & 390px: compact header <= 80px, 0px overflow, readable capability rows (#30)
             for width in (320, 390):
                 page.set_viewport_size({"width": width, "height": 844})
                 page.wait_for_timeout(100)

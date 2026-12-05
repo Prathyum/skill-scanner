@@ -43,6 +43,8 @@
     selectedSkills: new Set(),
     filesQuery: "",
     scanning: false,
+    scanRequestSeq: 0,
+    activeScanAbortController: null,
   };
 
   const els = {
@@ -427,6 +429,21 @@
       return null;
     }
     const reportCopy = { ...scan.report };
+    if (Array.isArray(reportCopy.findings) && reportCopy.findings.length > 0) {
+      reportCopy.findings = reportCopy.findings.map((f) => ({
+        rule_id: f.rule_id,
+        category: f.category,
+        severity: f.severity,
+        weight: f.weight,
+        file: f.file,
+        line: f.line ?? null,
+        column: f.column ?? null,
+        message: "Details omitted from browser storage. Re-scan to view.",
+        snippet: "",
+        remediation: "",
+      }));
+      reportCopy.findings_minimized = true;
+    }
     if (reportCopy.review_brief && typeof reportCopy.review_brief === "object") {
       const hadExcerpts = Array.isArray(reportCopy.review_brief.sanitized_excerpts) && reportCopy.review_brief.sanitized_excerpts.length > 0;
       const briefCopy = { ...reportCopy.review_brief };
@@ -983,6 +1000,16 @@
   }
 
   function clearReport() {
+    state.scanRequestSeq += 1;
+    if (state.activeScanAbortController) {
+      try {
+        state.activeScanAbortController.abort();
+      } catch {
+        // Ignore abort cleanup issues
+      }
+      state.activeScanAbortController = null;
+    }
+    setScanning(false);
     closeExportMenu();
     state.lastScan = null;
     state.lastInput = null;
@@ -1030,18 +1057,42 @@
   }
 
   async function executeScanRequest(url, fetchOptions, inputDescriptor) {
+    const reqSeq = state.scanRequestSeq + 1;
+    state.scanRequestSeq = reqSeq;
+    if (state.activeScanAbortController) {
+      try {
+        state.activeScanAbortController.abort();
+      } catch {
+        // Ignore prior abort cleanup
+      }
+    }
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    state.activeScanAbortController = controller;
+    const requestOptions = controller
+      ? { ...(fetchOptions || {}), signal: controller.signal }
+      : fetchOptions;
+
     hideError(els.intakeError);
     hideError(els.sanitizeAlert);
     closeExportMenu();
     setScanning(true);
     try {
-      const resp = await fetch(url, fetchOptions);
+      const resp = await fetch(url, requestOptions);
+      if (reqSeq !== state.scanRequestSeq) {
+        return;
+      }
       if (!resp.ok) {
         const err = await parseApiError(resp);
+        if (reqSeq !== state.scanRequestSeq) {
+          return;
+        }
         showError(els.intakeError, els.intakeErrorTitle, els.intakeErrorBody, err.title, err.message);
         return;
       }
       const data = await resp.json();
+      if (reqSeq !== state.scanRequestSeq) {
+        return;
+      }
       state.lastInput = inputDescriptor;
       state.lastScan = data;
       state.lastPreview = null;
@@ -1061,6 +1112,9 @@
       els.dossier.scrollIntoView({ behavior: "smooth", block: "start" });
       els.reportTitle.focus({ preventScroll: true });
     } catch (err) {
+      if (reqSeq !== state.scanRequestSeq || (err && err.name === "AbortError")) {
+        return;
+      }
       showError(
         els.intakeError,
         els.intakeErrorTitle,
@@ -1069,7 +1123,12 @@
         err && err.message ? err.message : "Unable to reach the scanner backend."
       );
     } finally {
-      setScanning(false);
+      if (state.activeScanAbortController === controller) {
+        state.activeScanAbortController = null;
+      }
+      if (reqSeq === state.scanRequestSeq) {
+        setScanning(false);
+      }
     }
   }
 
@@ -1684,6 +1743,25 @@
       return;
     }
 
+    if (allFindings.length > 0 && report.findings_minimized) {
+      const minBanner = el("div", "findings-minimized-banner");
+      minBanner.setAttribute("role", "status");
+      minBanner.appendChild(
+        el(
+          "span",
+          "",
+          "Finding details aren't saved across page refreshes. Run a fresh scan to view full messages and code snippets."
+        )
+      );
+      if (!isRestoredUploadWithoutFiles() && !isRestoredUrlWithoutFetchUrl()) {
+        const rescanBtn = el("button", "btn btn-secondary btn-compact", "Run fresh scan");
+        rescanBtn.type = "button";
+        rescanBtn.addEventListener("click", rescanCurrentTarget);
+        minBanner.appendChild(rescanBtn);
+      }
+      els.findingsContainer.appendChild(minBanner);
+    }
+
     const defaultExpandAll = visibleFindings.length <= 3;
     for (const f of visibleFindings) {
       const card = el("details", `finding-card sev-${f.severity}`);
@@ -1709,10 +1787,12 @@
       if (f.snippet) {
         body.appendChild(el("pre", "finding-snippet", f.snippet));
       }
-      const remLine = el("p", "finding-remediation");
-      remLine.appendChild(el("strong", "finding-fix-label", "Fix: "));
-      remLine.appendChild(document.createTextNode(String(f.remediation || "")));
-      body.appendChild(remLine);
+      if (f.remediation) {
+        const remLine = el("p", "finding-remediation");
+        remLine.appendChild(el("strong", "finding-fix-label", "Fix: "));
+        remLine.appendChild(document.createTextNode(String(f.remediation)));
+        body.appendChild(remLine);
+      }
 
       card.appendChild(body);
       card.addEventListener("toggle", syncFindingsToggleAllBtn);

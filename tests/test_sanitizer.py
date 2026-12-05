@@ -501,7 +501,8 @@ class TestInstallSafeSanitizer(unittest.TestCase):
             cands = discover_skill_candidates(single_root)
             self.assertEqual(len(cands), 1)
             self.assertEqual(cands[0]["subpath"], ".")
-            self.assertEqual(cands[0]["id"], "karpathy-guidelines")
+            self.assertEqual(cands[0]["id"], "__root__")
+            self.assertEqual(cands[0]["slug"], "karpathy-guidelines")
             self.assertNotEqual(cands[0]["id"], ".")
 
             res = install_safe(
@@ -524,7 +525,7 @@ class TestInstallSafeSanitizer(unittest.TestCase):
             )
             mixed_cands = discover_skill_candidates(mixed_repo)
             ids_by_slug = {c["slug"]: c["id"] for c in mixed_cands}
-            self.assertEqual(ids_by_slug["root-skill"], "root-skill")
+            self.assertEqual(ids_by_slug["root-skill"], "__root__")
             self.assertEqual(ids_by_slug["nested-skill"], "skills/nested")
             res_root = install_safe(
                 str(mixed_repo),
