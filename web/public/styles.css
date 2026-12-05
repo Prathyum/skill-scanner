@@ -134,6 +134,12 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+button,
+summary,
+a {
+  touch-action: manipulation;
+}
+
 .break-word {
   overflow-wrap: anywhere;
   word-break: break-word;
@@ -952,6 +958,7 @@ select {
   font-size: 2rem;
   font-weight: 700;
   line-height: 1;
+  font-variant-numeric: tabular-nums;
 }
 
 .score-denom {
@@ -1052,6 +1059,7 @@ select {
   font-size: 0.84rem;
   font-weight: 500;
   color: var(--ink);
+  font-variant-numeric: tabular-nums;
 }
 
 .sha-row {
@@ -1377,6 +1385,7 @@ select {
 .muted-count {
   font-size: 0.78rem;
   color: var(--ink-tertiary);
+  font-variant-numeric: tabular-nums;
 }
 
 .findings-head {

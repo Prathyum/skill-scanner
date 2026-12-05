@@ -4,19 +4,19 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
-  <meta name="description" content="Check AI agent skills, MCP configs, hooks, and GitHub bundles in isolated temp staging before anything reads or runs them. Inspect findings, strip risks, and download a verified clean .zip.">
+  <meta name="description" content="Check AI agent skills, MCP configs, hooks, and GitHub bundles without running code. Inspect findings, strip risks, and download a verified clean .zip.">
   <title>skill-scanner | Inspect AI agent skills before they run</title>
   <link rel="canonical" href="https://prathyum.com/skill-scanner">
   <meta property="og:title" content="skill-scanner | Inspect AI agent skills before they run">
-  <meta property="og:description" content="Quarantine-scan GitHub skill bundles, folders, and archives in isolated temp staging. Catch prompt injection, hidden Unicode, hooks, and unsafe scripts before installing.">
+  <meta property="og:description" content="Quarantine-scan GitHub skill bundles, folders, and archives without running code. Catch prompt injection, hidden Unicode, hooks, and unsafe scripts before installing.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://prathyum.com/skill-scanner">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="skill-scanner | Inspect AI agent skills before they run">
   <meta name="twitter:description" content="Audit agent skills for prompt injection, hidden Unicode, hooks, and unsafe scripts, then download a verified clean .zip.">
   <link rel="icon" href="/skill-scanner/favicon.svg?v=2" type="image/svg+xml">
-  <link rel="stylesheet" href="/skill-scanner/styles.css?v=10">
-  <script src="/skill-scanner/app.js?v=11" defer></script>
+  <link rel="stylesheet" href="/skill-scanner/styles.css?v=11">
+  <script src="/skill-scanner/app.js?v=12" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -44,7 +44,7 @@
   <main class="page-shell" id="main-content">
     <section class="intro-band" aria-labelledby="hero-heading">
       <h1 id="hero-heading" class="hero-title">Scan AI agent skills before they run.</h1>
-      <p class="hero-lead">Catch hidden prompts, hooks, and risky scripts in isolated temp staging, then export a clean .zip.</p>
+      <p class="hero-lead">Catch hidden prompts, hooks, and risky scripts without running a line of code, then export a clean .zip.</p>
     </section>
 
     <section class="intake-card" id="intake-card" aria-label="Quarantine scan input">
@@ -126,7 +126,7 @@
 
       <div class="demo-bar" aria-label="Sample GitHub skills">
         <div class="demo-bar-head">
-          <span class="demo-bar-label">Try a live GitHub example:</span>
+          <span class="demo-bar-label">Try a live GitHub repo:</span>
         </div>
         <div class="demo-cards">
           <button
@@ -138,7 +138,7 @@
               <span class="demo-card-title">karpathy-guidelines</span>
               <span class="demo-badge is-pass">Clean</span>
             </span>
-            <span class="demo-card-sub">Expected: clean</span>
+            <span class="demo-card-sub">Usually clean</span>
           </button>
           <button
             type="button"
@@ -149,7 +149,7 @@
               <span class="demo-card-title">webapp-testing</span>
               <span class="demo-badge is-warn">Review</span>
             </span>
-            <span class="demo-card-sub">Expected: warnings</span>
+            <span class="demo-card-sub">Usually warnings</span>
           </button>
           <button
             type="button"
@@ -160,7 +160,7 @@
               <span class="demo-card-title">superpowers</span>
               <span class="demo-badge is-block">Risky</span>
             </span>
-            <span class="demo-card-sub">Expected: multi-skill + hooks</span>
+            <span class="demo-card-sub">Multi-skill + hooks</span>
           </button>
         </div>
       </div>
@@ -180,7 +180,7 @@
             <p class="verdict-reason is-hidden" id="verdict-reason"></p>
             <h2 class="dossier-title" id="report-title" tabindex="-1">Scan report</h2>
             <p class="dossier-purpose" id="report-purpose"></p>
-            <p class="verdict-scope-note is-hidden" id="verdict-scope-note">Static checks only — verifies supported files without running code. Not a runtime sandbox.</p>
+            <p class="verdict-scope-note is-hidden" id="verdict-scope-note">Static checks only. Scans supported files without running code; not a runtime sandbox.</p>
           </div>
 
           <div class="score-panel">
@@ -399,7 +399,7 @@
             <input id="files-search" type="search" placeholder="Filter files…" autocomplete="off" spellcheck="false">
           </div>
           <div class="table-scroll">
-            <table class="data-table cap-table">
+            <table class="data-table">
               <thead>
                 <tr>
                   <th>Relative path</th>
@@ -435,8 +435,8 @@
         <p class="how-sub">Works with any AI agent harness using SKILL.md, hooks, or MCP configs.</p>
       </div>
       <figure class="how-visual-frame">
-        <img class="how-diagram how-diagram-light" src="/skill-scanner/assets/pipeline-light.svg?v=3" alt="Quarantine scanning pipeline: untrusted repo or folder passes through static checks in isolated temp staging into a verified clean zip" width="1000" height="220">
-        <img class="how-diagram how-diagram-dark" src="/skill-scanner/assets/pipeline-dark.svg?v=3" alt="Quarantine scanning pipeline: untrusted repo or folder passes through static checks in isolated temp staging into a verified clean zip" width="1000" height="220">
+        <img class="how-diagram how-diagram-light" src="/skill-scanner/assets/pipeline-light.svg?v=3" alt="Quarantine scanning pipeline: untrusted repo or folder passes through static checks in isolated temp staging into a verified clean zip" width="1000" height="220" loading="lazy">
+        <img class="how-diagram how-diagram-dark" src="/skill-scanner/assets/pipeline-dark.svg?v=3" alt="Quarantine scanning pipeline: untrusted repo or folder passes through static checks in isolated temp staging into a verified clean zip" width="1000" height="220" loading="lazy">
       </figure>
       <ol class="how-rail">
         <li class="how-step-item">
@@ -444,12 +444,12 @@
             <span class="how-step-num mono-text" aria-hidden="true">1</span>
             <h3>Isolate &amp; unpack</h3>
           </div>
-          <p>Unpacks repos and archives into an isolated temp directory with symlink and SSRF guards. Nothing executes.</p>
+          <p>Unpacks repos and archives into a temp folder with symlink and SSRF guards, then deletes it right after.</p>
         </li>
         <li class="how-step-item">
           <div class="how-step-head">
             <span class="how-step-num mono-text" aria-hidden="true">2</span>
-            <h3>Check parsed files &amp; rules</h3>
+            <h3>Check files &amp; rules</h3>
           </div>
           <p>Audits Python ASTs, shell commands, hooks, MCP configs, hidden Unicode, and claim mismatches.</p>
         </li>
@@ -458,7 +458,7 @@
             <span class="how-step-num mono-text" aria-hidden="true">3</span>
             <h3>Strip &amp; re-verify</h3>
           </div>
-          <p>Strips hooks, rules, binaries, and hidden bytes, then re-scans kept files before building your .zip.</p>
+          <p>Strips hooks, rules, binaries, and hidden bytes, then re-scans the kept files before building your .zip.</p>
         </li>
       </ol>
       <div class="closing-cta-bar">

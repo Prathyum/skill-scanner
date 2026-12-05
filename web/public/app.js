@@ -1076,19 +1076,19 @@
     if (verdict === "BLOCK") {
       if (score < 70) {
         if (hasCritical) {
-          reasonText = "Escalated to BLOCK because a CRITICAL finding overrides the numeric score band (score < 70).";
+          reasonText = "Blocked by a CRITICAL finding, even though the score is under 70.";
         } else if (isStrict) {
-          reasonText = "Escalated to BLOCK because Strict mode blocks any warning-level findings (score 20–69).";
+          reasonText = "Blocked because Strict mode treats warning-band scores (20–69) as BLOCK.";
         } else {
-          reasonText = "Escalated to BLOCK because a CRITICAL finding overrides the numeric score band (score < 70).";
+          reasonText = "Blocked by a CRITICAL finding, even though the score is under 70.";
         }
       } else {
-        reasonText = "Blocked because cumulative risk score reached 70 or higher.";
+        reasonText = "Blocked because the weighted risk score reached 70 or higher.";
       }
     } else if (verdict === "WARN") {
       reasonText = score < 20
-        ? "Review recommended because HIGH or MEDIUM findings require inspection (score < 20)."
-        : "Review recommended because cumulative risk score is in the warning band (20–69).";
+        ? "Flagged for review because a HIGH or MEDIUM finding needs a look (score under 20)."
+        : "Flagged for review because the weighted risk score is in the 20–69 warning band.";
     }
     if (els.verdictReason) {
       els.verdictReason.textContent = reasonText;
@@ -1815,7 +1815,7 @@
         banner = el(
           "div",
           "preview-stale-banner",
-          "Preview is out of date — selection or warning policy changed. Click Preview again to update before downloading from this preview."
+          "Preview is out of date. Your selection or warning setting changed. Run Preview again to update this .zip."
         );
         banner.id = "preview-stale-banner";
         banner.setAttribute("role", "status");
