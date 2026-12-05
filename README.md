@@ -17,9 +17,13 @@
 
 ---
 
-Agent skills (`SKILL.md`, `scripts/`, `hooks.json`, `.mcp.json`) inherit your coding harness's filesystem, shell, and credential access.
+Agent skills (`SKILL.md`, `scripts/`, `hooks.json`, `.mcp.json`, plugins) inherit your coding agent's filesystem, shell, and credential access across Claude Code, Cursor, Codex, OpenCode, and Antigravity.
 
-`skill-scanner` inspects folders, archives, and GitHub URLs in isolation with zero execution (Python `3.13` stdlib only), strips risky files with `install-safe`, and guards installed skills with 7-day SHA-256 receipts.
+**`skill-scanner`** runs a zero-execution static security audit on folders, archives, and GitHub URLs (Python `3.13` stdlib only), strips risky sidecars with `install-safe`, and verifies installed skills against 7-day SHA-256 receipts. Read the [background write-up](https://prathyum.com/gyan/skill-scanner) or run a one-off check right from GitHub:
+
+```bash
+uvx --from git+https://github.com/Prathyum/skill-scanner skill-scan scan https://github.com/owner/repo
+```
 
 ## Try it online at prathyum.com/skill-scanner
 
@@ -29,6 +33,12 @@ Paste any public GitHub skill URL or drop a local folder at **[prathyum.com/skil
 - **Selective `.zip` cleaning:** Pick clean skills from multi-skill repos, strip hooks/rules/binaries, preview diffs, and download a re-scanned `.zip`.
 - **Portable exports:** Print/PDF, HTML, Markdown, SARIF `2.1.0`, or raw JSON.
 - **Ephemeral staging & strict CSP:** Uploads stage briefly in isolated temporary storage during inspection and delete automatically once finished, `sessionStorage` strips bulky exports, finding messages/snippets, and URL query strings while retaining recovery metadata, and the UI runs with zero `innerHTML` and strict CSP.
+
+## When to use Skill Scanner
+
+- **Audit an untrusted agent skill before installing:** Inspect `SKILL.md`, hooks, `.mcp.json`, and bundled scripts without running `git clone` or executing repo code.
+- **Detect hidden prompt injection and malicious hooks:** Flag invisible Unicode tags, directive HTML comments, `curl | bash` installers, `eval`/`exec` obfuscation, and credential path reads.
+- **Verify installed skills with receipts:** Write a 7-day SHA-256 receipt on disk and re-check it on `PreToolUse` so unexpected updates are caught before the agent runs the skill.
 
 ## Quick start (CLI)
 

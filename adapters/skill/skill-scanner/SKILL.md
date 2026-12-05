@@ -1,9 +1,11 @@
 ---
 name: skill-scanner
 description: >-
-  Scan any external skill, plugin, GitHub repo, archive, or URL in zero-execution
-  quarantine before reading its scripts/configs or running it. Use whenever the
-  user shares an external skill or plugin and asks to inspect, install, or use it.
+  Run a static security audit on any external AI agent skill (SKILL.md, hooks,
+  scripts, MCP configs), plugin, GitHub repo, archive, or URL in zero-execution
+  quarantine to catch prompt injection and unsafe commands before reading or
+  installing it. Use whenever the user shares an external skill or plugin and
+  asks to inspect, audit, install, or use it.
 ---
 
 # Skill scanner

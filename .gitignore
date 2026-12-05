@@ -12,3 +12,4 @@ build/
 .vercel/
 web/.vercel/
 .env*
+CLI-FINDINGS.md
