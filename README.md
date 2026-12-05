@@ -38,7 +38,7 @@ Paste any public GitHub skill URL or drop a local folder at **[prathyum.com/skil
 
 - **Audit an untrusted agent skill before installing:** Inspect `SKILL.md`, hooks, `.mcp.json`, and bundled scripts without running `git clone` or executing repo code.
 - **Detect hidden prompt injection and malicious hooks:** Flag invisible Unicode tags, directive HTML comments, `curl | bash` installers, `eval`/`exec` obfuscation, and credential path reads.
-- **Verify installed skills with receipts:** Write a 7-day SHA-256 receipt on disk and re-check it on `PreToolUse` so unexpected updates are caught before the agent runs the skill.
+- **Verify installed skills with receipts:** Write a 7-day SHA-256 receipt on disk and re-check it on `PreToolUse` so unscanned, modified, or expired skills are automatically re-scanned before the agent runs them.
 
 ## Quick start (CLI)
 
