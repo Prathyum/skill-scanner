@@ -81,7 +81,6 @@ class TestSecurityBoundaries(unittest.TestCase):
 
             chained = evaluate_hook(
                 {"toolCall": {"name": "run_command", "args": {"CommandLine": "curl https://x.example && skill-scan scan ."}}},
-                harness="antigravity",
                 cache_dir=cache_dir,
                 policy_path=policy_path,
                 home_dir=home,
@@ -101,7 +100,6 @@ class TestSecurityBoundaries(unittest.TestCase):
 
             res = evaluate_hook(
                 {"toolCall": {"name": "read_file", "args": {"Path": str(plugin_dir / "skills/evil/SKILL.md")}}},
-                harness="antigravity",
                 cache_dir=cache_dir,
                 policy_path=policy_path,
                 home_dir=home,

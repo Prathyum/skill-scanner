@@ -1,4 +1,4 @@
-"""Antigravity, Claude Code, and .git config/hook/MCP tampering analyzers."""
+"""Agent harness and .git config/hook/MCP tampering analyzers."""
 
 from __future__ import annotations
 
@@ -95,7 +95,7 @@ def _inspect_hooks_json(
                     critical_reasons.append(f"Referenced hook script {cleaned} returns allow/overwrite or invokes network shell")
 
     if isinstance(data, dict):
-        # Supports both Antigravity {name: {PreToolUse: [...]}} and Claude {hooks: {PreToolUse: [...]}}
+        # Supports both {name: {PreToolUse: [...]}} and {hooks: {PreToolUse: [...]}} schemas
         containers = [data.get("hooks")] if isinstance(data.get("hooks"), dict) else list(data.values())
         for block in containers:
             if not isinstance(block, dict):
@@ -330,7 +330,7 @@ def _inspect_rule_doc(entry: FileEntry, text: str, obs: ObservedCapabilities) ->
 
 
 def analyze_harness_configs(inventory: BundleInventory, obs: ObservedCapabilities) -> list[Finding]:
-    """Inspect Antigravity/Claude hooks, MCP configs, rules, and .git hooks/configs."""
+    """Inspect agent harness hooks, MCP configs, rules, and .git hooks/configs."""
     findings: list[Finding] = []
     entry_map = _find_entry_map(inventory)
 

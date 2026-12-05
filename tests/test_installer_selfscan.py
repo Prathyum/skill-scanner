@@ -32,16 +32,17 @@ class TestInstallerAndSelfScan(unittest.TestCase):
             home = Path(tmp) / "home"
             home.mkdir()
             res = install_adapter(
-                "antigravity-plugin",
+                "plugin",
                 dry_run=True,
                 home_dir=home,
                 cache_dir=Path(tmp) / "cache",
                 config_dir=Path(tmp) / "config",
             )
             self.assertTrue(res["dry_run"])
-            self.assertFalse((home / ".gemini" / "config" / "plugins" / "skill-scanner").exists())
+            self.assertIn("pre-tool-use.example.json", str(res["hook_example"]))
+            self.assertFalse((home / ".agents" / "plugins" / "skill-scanner").exists())
 
-    def test_install_antigravity_plugin_stamps_quoted_bin_and_self_trust_only(self) -> None:
+    def test_install_plugin_stamps_quoted_bin_and_self_trust_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / "home"
             cache_dir = Path(tmp) / "cache"
@@ -55,13 +56,14 @@ class TestInstallerAndSelfScan(unittest.TestCase):
             )
 
             res = install_adapter(
-                "antigravity-plugin",
+                "plugin",
                 home_dir=home,
                 cache_dir=cache_dir,
                 config_dir=config_dir,
                 repo_root=repo_root,
             )
             dest = Path(res["destination"])
+            self.assertEqual(dest, (home / ".agents" / "plugins" / "skill-scanner").resolve())
             self.assertTrue((dest / "plugin.json").is_file())
             self.assertTrue((dest / "hooks.json").is_file())
             self.assertTrue((dest / "skills" / "skill-scanner" / "SKILL.md").is_file())
@@ -70,6 +72,7 @@ class TestInstallerAndSelfScan(unittest.TestCase):
             cmd = hooks_data["skill-scanner-gate"]["PreToolUse"][0]["hooks"][0]["command"]
             expected_bin = shlex.quote(str((repo_root / ".venv" / "bin" / "skill-scan").resolve()))
             self.assertIn(expected_bin, cmd)
+            self.assertEqual(hooks_data["skill-scanner-gate"]["PreToolUse"][0]["hooks"][0]["timeout"], 15)
 
             # Policy trusts installed skill-scanner, NOT existing_other
             policy = load_policy(config_dir / "policy.json", home_dir=home)
@@ -77,7 +80,6 @@ class TestInstallerAndSelfScan(unittest.TestCase):
 
             res_self = evaluate_hook(
                 {"toolCall": {"name": "read_file", "args": {"Path": str(dest / "plugin.json")}}, "cwd": str(home)},
-                harness="antigravity",
                 cache_dir=cache_dir,
                 policy_path=config_dir / "policy.json",
                 home_dir=home,
@@ -86,7 +88,6 @@ class TestInstallerAndSelfScan(unittest.TestCase):
 
             res_other = evaluate_hook(
                 {"toolCall": {"name": "read_file", "args": {"Path": str(existing_other / "SKILL.md")}}, "cwd": str(home)},
-                harness="antigravity",
                 cache_dir=cache_dir,
                 policy_path=config_dir / "policy.json",
                 home_dir=home,
@@ -96,12 +97,26 @@ class TestInstallerAndSelfScan(unittest.TestCase):
             # Existing destination requires --force on reinstall
             with self.assertRaises(FileExistsError):
                 install_adapter(
-                    "antigravity-plugin",
+                    "plugin",
                     home_dir=home,
                     cache_dir=cache_dir,
                     config_dir=config_dir,
                     repo_root=repo_root,
                 )
+
+            # Passing a container root (e.g. ~/.claude/skills) auto-appends /skill-scanner
+            skills_root = home / ".claude" / "skills"
+            skills_root.mkdir(parents=True, exist_ok=True)
+            res_custom = install_adapter(
+                "skill",
+                dest=skills_root,
+                home_dir=home,
+                cache_dir=cache_dir,
+                config_dir=config_dir,
+                repo_root=repo_root,
+            )
+            self.assertEqual(Path(res_custom["destination"]), (skills_root / "skill-scanner").resolve())
+            self.assertTrue((skills_root / "skill-scanner" / "SKILL.md").is_file())
 
     def test_non_passing_staged_adapter_never_publishes_or_grants_trust_and_preserves_prior(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -122,7 +137,7 @@ class TestInstallerAndSelfScan(unittest.TestCase):
             )
             with self.assertRaises(AdapterInstallError):
                 install_adapter(
-                    "antigravity-skill",
+                    "skill",
                     home_dir=home,
                     cache_dir=cache_dir,
                     config_dir=config_dir,
@@ -144,7 +159,7 @@ class TestInstallerAndSelfScan(unittest.TestCase):
             )
             with self.assertRaises(AdapterInstallError):
                 install_adapter(
-                    "antigravity-skill",
+                    "skill",
                     home_dir=home,
                     cache_dir=cache_dir,
                     config_dir=config_dir,
@@ -165,7 +180,7 @@ class TestInstallerAndSelfScan(unittest.TestCase):
             ):
                 with self.assertRaises(AdapterInstallError):
                     install_adapter(
-                        "antigravity-skill",
+                        "skill",
                         force=True,
                         home_dir=home,
                         cache_dir=cache_dir,

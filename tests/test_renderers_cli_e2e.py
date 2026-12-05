@@ -121,7 +121,7 @@ class TestRenderersAndCLI(unittest.TestCase):
                 }
             )
             proc = subprocess.run(
-                [sys.executable, "-m", "skill_scanner.cli", "hook-check", "--harness", "antigravity"],
+                [sys.executable, "-m", "skill_scanner.cli", "hook-check"],
                 input=payload,
                 text=True,
                 capture_output=True,

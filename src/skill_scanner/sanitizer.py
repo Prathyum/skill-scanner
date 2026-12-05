@@ -12,7 +12,7 @@ import tempfile
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Literal
+from typing import Callable
 
 from .analyzers import run_all_analyzers
 from .analyzers.prompt_injection import (
@@ -378,21 +378,69 @@ def discover_skill_candidates(
 
 
 def _default_skill_dest(
-    harness: Literal["antigravity", "claude", "codex"],
     skill_slug: str,
     home: Path,
 ) -> Path:
-    if harness == "claude":
-        return home / ".claude" / "skills" / skill_slug
     return home / ".agents" / "skills" / skill_slug
+
+
+def _known_skills_roots(home: Path, cwd: Path | None = None) -> set[Path]:
+    roots = [
+        home / ".agents" / "skills",
+        home / ".agents" / "plugins",
+        home / ".claude" / "skills",
+        home / ".claude" / "plugins",
+        home / ".gemini" / "config" / "plugins",
+        home / ".config" / "opencode" / "skills",
+    ]
+    if cwd is not None:
+        roots.extend(
+            [
+                cwd / ".agents" / "skills",
+                cwd / ".agents" / "plugins",
+                cwd / ".claude" / "skills",
+                cwd / ".claude" / "plugins",
+            ]
+        )
+    resolved: set[Path] = set()
+    for root in roots:
+        try:
+            resolved.add(root.resolve())
+        except OSError:
+            resolved.add(root)
+    return resolved
+
+
+def _is_skills_container_dir(path: Path, home: Path) -> bool:
+    try:
+        resolved = path.resolve()
+    except OSError:
+        resolved = path
+    try:
+        cwd = Path.cwd()
+    except OSError:
+        cwd = None
+    if resolved in _known_skills_roots(home, cwd):
+        return True
+    if not resolved.is_dir():
+        return False
+    if (resolved / "SKILL.md").is_file():
+        return False
+    try:
+        for child in resolved.iterdir():
+            if child.is_dir() and not child.is_symlink() and (child / "SKILL.md").is_file():
+                return True
+    except OSError:
+        return False
+    return False
 
 
 def _resolve_and_contain_dest(
     *,
     dest: Path | None,
-    harness: Literal["antigravity", "claude", "codex"],
     skill_slug: str,
     home_dir: Path | None,
+    treat_dest_as_root: bool = False,
 ) -> tuple[Path, Path]:
     """Validate and resolve destination path without mutating the filesystem."""
     validated_slug = validate_skill_slug(skill_slug)
@@ -400,24 +448,22 @@ def _resolve_and_contain_dest(
     real_home = Path.home().resolve()
 
     if dest is None:
-        harness_root = (
-            home / ".claude" / "skills" if harness == "claude" else home / ".agents" / "skills"
-        )
-        for ancestor in (harness_root.parent, harness_root):
+        skills_root = home / ".agents" / "skills"
+        for ancestor in (skills_root.parent, skills_root):
             if ancestor.is_symlink():
                 try:
                     anc_resolved = ancestor.resolve()
                 except OSError as exc:
-                    raise SanitizeError(f"Unresolvable symlink in harness path: {ancestor}") from exc
+                    raise SanitizeError(f"Unresolvable symlink in skills root path: {ancestor}") from exc
                 if not anc_resolved.is_relative_to(home) or anc_resolved == home:
                     raise SanitizeError(
-                        f"Refusing to install through symlinked harness directory outside home: {ancestor} -> {anc_resolved}"
+                        f"Refusing to install through symlinked skills directory outside home: {ancestor} -> {anc_resolved}"
                     )
-        resolved_root = harness_root.resolve()
+        resolved_root = skills_root.resolve()
         if not resolved_root.is_relative_to(home) or resolved_root == home:
-            raise SanitizeError(f"Harness skills root escapes home directory: {resolved_root}")
+            raise SanitizeError(f"Skills root escapes home directory: {resolved_root}")
 
-        raw_dest = harness_root / validated_slug
+        raw_dest = skills_root / validated_slug
         for candidate_link in (raw_dest, resolved_root / validated_slug):
             if candidate_link.is_symlink():
                 try:
@@ -426,13 +472,13 @@ def _resolve_and_contain_dest(
                     raise SanitizeError(f"Unresolvable destination symlink: {candidate_link}") from exc
                 if not link_resolved.is_relative_to(resolved_root) or link_resolved == resolved_root:
                     raise SanitizeError(
-                        f"Destination is an escaping symlink outside harness root: {candidate_link} -> {link_resolved}"
+                        f"Destination is an escaping symlink outside skills root: {candidate_link} -> {link_resolved}"
                     )
 
         dest_dir = (resolved_root / validated_slug).resolve()
         if not dest_dir.is_relative_to(resolved_root) or dest_dir == resolved_root:
             raise SanitizeError(
-                f"Resolved destination escapes harness root: {dest_dir} (root: {resolved_root})"
+                f"Resolved destination escapes skills root: {dest_dir} (root: {resolved_root})"
             )
         return dest_dir, raw_dest
 
@@ -456,6 +502,33 @@ def _resolve_and_contain_dest(
         raise SanitizeError(f"Refusing to install directly into filesystem root: {dest_dir}")
     if dest_dir == home or dest_dir == real_home:
         raise SanitizeError(f"Refusing to install directly into home directory: {dest_dir}")
+
+    if treat_dest_as_root or _is_skills_container_dir(dest_dir, home):
+        raw_child = raw_dest / validated_slug
+        for candidate_link in (raw_child, dest_dir / validated_slug):
+            if candidate_link.is_symlink():
+                try:
+                    link_resolved = candidate_link.resolve()
+                except OSError as exc:
+                    raise SanitizeError(f"Unresolvable destination symlink: {candidate_link}") from exc
+                if not link_resolved.is_relative_to(dest_dir) or link_resolved == dest_dir:
+                    raise SanitizeError(
+                        f"Destination is an escaping symlink outside skills root: {candidate_link} -> {link_resolved}"
+                    )
+        resolved_child = (dest_dir / validated_slug).resolve()
+        if not resolved_child.is_relative_to(dest_dir) or resolved_child == dest_dir:
+            raise SanitizeError(
+                f"Resolved destination escapes skills root: {resolved_child} (root: {dest_dir})"
+            )
+        return resolved_child, raw_child
+
+    try:
+        cwd = Path.cwd()
+    except OSError:
+        cwd = None
+    if dest_dir in _known_skills_roots(home, cwd) or _is_skills_container_dir(dest_dir, home):
+        raise SanitizeError(f"Refusing to overwrite skills root directory: {dest_dir}")
+
     return dest_dir, raw_dest
 
 
@@ -522,7 +595,7 @@ def _select_candidate(
 
     avail = ", ".join(c["slug"] for c in candidates)
     raise MultipleSkillsFoundError(
-        f"Multiple skills found in target ({avail}). Pass --skill <name> to choose one.",
+        f"Multiple skills found in target ({avail}). Pass --skill <name> to choose one, or --all to install all.",
         candidates=candidates,
     )
 
@@ -674,7 +747,7 @@ def sanitize_staged_candidate(
     skill_name: str | None = None,
     allow_warn: bool = False,
     dest_dir: Path | None = None,
-    harness: Literal["antigravity", "claude", "codex"] = "antigravity",
+    treat_dest_as_root: bool = False,
     dry_run: bool = False,
     force: bool = False,
     write_receipt_file: bool = True,
@@ -702,14 +775,14 @@ def sanitize_staged_candidate(
 
     resolved_dest, raw_dest = _resolve_and_contain_dest(
         dest=dest_dir,
-        harness=harness,
         skill_slug=selected_slug,
         home_dir=home_dir,
+        treat_dest_as_root=treat_dest_as_root,
     )
 
     if not dry_run and not force and (resolved_dest.exists() or raw_dest.is_symlink()):
         raise SanitizeError(
-            f"Destination already exists: {resolved_dest}. Pass --force to overwrite."
+            f"Destination already exists: {resolved_dest}. Pass --force to overwrite this skill folder."
         )
 
     findings, _obs = run_all_analyzers(candidate_inv)
@@ -849,7 +922,7 @@ def sanitize_staged_candidate(
         if resolved_dest.exists() or resolved_dest.is_symlink():
             if not force:
                 raise SanitizeError(
-                    f"Destination already exists: {resolved_dest}. Pass --force to overwrite."
+                    f"Destination already exists: {resolved_dest}. Pass --force to overwrite this skill folder."
                 )
             backup_dir = resolved_dest.with_name(
                 f".{resolved_dest.name}.bak-{os.getpid()}-{uuid.uuid4().hex[:8]}"
@@ -913,7 +986,7 @@ def install_safe(
     target: str,
     *,
     skill_name: str | None = None,
-    harness: Literal["antigravity", "claude", "codex"] = "antigravity",
+    install_all: bool = False,
     dest: Path | None = None,
     allow_warn: bool = False,
     dry_run: bool = False,
@@ -925,29 +998,96 @@ def install_safe(
     opener: Callable[[str, dict[str, str], float], object] | None = None,
 ) -> dict[str, object]:
     """Quarantine-scan a target, strip untrusted hooks/scripts/payloads, re-scan, and install."""
+    if install_all and skill_name is not None:
+        raise SanitizeError("Cannot combine --all with --skill.")
     if skill_name is not None:
         _validate_skill_selector(skill_name)
     if dest is not None:
         _resolve_and_contain_dest(
             dest=dest,
-            harness=harness,
             skill_slug="dest-check",
             home_dir=home_dir,
+            treat_dest_as_root=install_all,
         )
 
     with stage_target(target, resolver=resolver, opener=opener) as staged:
         inventory = build_inventory(staged)
-        return sanitize_staged_candidate(
-            staged,
-            inventory,
-            candidate_id_or_name=skill_name,
-            allow_warn=allow_warn,
-            dest_dir=dest,
-            harness=harness,
-            dry_run=dry_run,
-            force=force,
-            write_receipt_file=write_receipt_file,
-            home_dir=home_dir,
-            cache_dir=cache_dir,
-            source_display=target,
+        if not install_all:
+            return sanitize_staged_candidate(
+                staged,
+                inventory,
+                candidate_id_or_name=skill_name,
+                allow_warn=allow_warn,
+                dest_dir=dest,
+                dry_run=dry_run,
+                force=force,
+                write_receipt_file=write_receipt_file,
+                home_dir=home_dir,
+                cache_dir=cache_dir,
+                source_display=target,
+            )
+
+        candidates = discover_skill_candidates_from_inventory(inventory)
+        if not candidates:
+            raise SkillNotFoundError(
+                f"No SKILL.md found inside target: {target}",
+                requested="",
+                candidates=[],
+            )
+
+        results: list[dict[str, object]] = []
+        failed: list[dict[str, object]] = []
+        for cand in candidates:
+            try:
+                res = sanitize_staged_candidate(
+                    staged,
+                    inventory,
+                    candidate_id_or_name=cand["id"],
+                    allow_warn=allow_warn,
+                    dest_dir=dest,
+                    treat_dest_as_root=True,
+                    dry_run=dry_run,
+                    force=force,
+                    write_receipt_file=write_receipt_file,
+                    home_dir=home_dir,
+                    cache_dir=cache_dir,
+                    source_display=target,
+                )
+                results.append(res)
+            except UnsafeSkillError as exc:
+                failed.append(
+                    {
+                        "skill_name": cand["slug"],
+                        "id": cand["id"],
+                        "error_type": "unsafe",
+                        "reason": str(exc),
+                    }
+                )
+            except (SanitizeError, OSError) as exc:
+                failed.append(
+                    {
+                        "skill_name": cand["slug"],
+                        "id": cand["id"],
+                        "error_type": "error",
+                        "reason": str(exc),
+                    }
+                )
+
+        home = (Path(home_dir).expanduser() if home_dir is not None else Path.home()).resolve()
+        dest_root = (
+            Path(dest).expanduser().resolve()
+            if dest is not None
+            else (home / ".agents" / "skills").resolve()
         )
+        return {
+            "status": "dry_run" if dry_run else ("installed" if not failed else "partial"),
+            "dry_run": dry_run,
+            "batch": True,
+            "source": target,
+            "destination_root": str(dest_root),
+            "total_candidates": len(candidates),
+            "installed_count": len(results),
+            "failed_count": len(failed),
+            "skills": results,
+            "failed": failed,
+        }

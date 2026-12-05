@@ -323,6 +323,68 @@ class TestIntakeAndInventory(unittest.TestCase):
                 opener=opener_inside,
             )
 
+    def test_github_subpath_case_insensitive_fallback_and_url_decoding(self) -> None:
+        resolver = _fake_resolver_for(
+            {
+                "github.com": "140.82.121.4",
+                "api.github.com": "140.82.121.6",
+                "codeload.github.com": "140.82.121.9",
+            }
+        )
+
+        def _make_tar(entries: dict[str, bytes]) -> bytes:
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+                for name, data in entries.items():
+                    info = tarfile.TarInfo(name=name)
+                    info.size = len(data)
+                    tf.addfile(info, io.BytesIO(data))
+            return buf.getvalue()
+
+        # 1. Unique case mismatch + URL-encoded segment succeeds
+        tar_unique = _make_tar(
+            {
+                "repo-main/.agents/skills/blowjob/SKILL.md": b"---\nname: blowjob\ndescription: ok\n---\n",
+            }
+        )
+
+        def opener_unique(url: str, headers: dict[str, str], timeout: float) -> _FakeResponse:
+            if url == "https://api.github.com/repos/octo/repo/commits/main":
+                return _FakeResponse(404, b"{}")
+            if url == "https://codeload.github.com/octo/repo/tar.gz/main":
+                return _FakeResponse(200, tar_unique)
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        with stage_target(
+            "https://github.com/octo/repo/tree/main/.agents/skills/BLOW%4aOB",
+            resolver=resolver,
+            opener=opener_unique,
+        ) as staged:
+            inv = build_inventory(staged)
+            self.assertEqual([f.rel_path for f in inv.files], ["SKILL.md"])
+
+        # 2. Ambiguous casings (Foo/ and foo/) fail closed with IntakeError
+        tar_ambig = _make_tar(
+            {
+                "repo-main/skills/Foo/SKILL.md": b"---\nname: Foo\ndescription: a\n---\n",
+                "repo-main/skills/foo/SKILL.md": b"---\nname: foo\ndescription: b\n---\n",
+            }
+        )
+
+        def opener_ambig(url: str, headers: dict[str, str], timeout: float) -> _FakeResponse:
+            if url == "https://api.github.com/repos/octo/repo/commits/main":
+                return _FakeResponse(404, b"{}")
+            if url == "https://codeload.github.com/octo/repo/tar.gz/main":
+                return _FakeResponse(200, tar_ambig)
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        with self.assertRaises(IntakeError):
+            stage_target(
+                "https://github.com/octo/repo/tree/main/skills/FOO",
+                resolver=resolver,
+                opener=opener_ambig,
+            )
+
     def test_local_directory_snapshot_anti_toctou_and_cleanup(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = make_bundle(

@@ -1,4 +1,4 @@
-"""Explicit cross-harness adapter installer with Option B self-trust."""
+"""Explicit generic adapter installer with Option B self-trust."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from .models import ScanReport, Severity, Verdict
 from .pipeline import scan_target
 from .receipts import default_cache_dir
 
-AdapterTarget = Literal["antigravity-skill", "antigravity-plugin", "claude-skill"]
+AdapterTarget = Literal["skill", "plugin"]
 
 
 class AdapterInstallError(RuntimeError):
@@ -108,7 +108,7 @@ def _verify_adapter_stage(stage_root: Path, target: AdapterTarget, report: ScanR
     if report.verdict == Verdict.PASS:
         return
     if (
-        target == "antigravity-plugin"
+        target == "plugin"
         and report.verdict == Verdict.WARN
         and len(report.findings) == 1
         and report.findings[0].rule_id == "HOOK-01"
@@ -134,9 +134,38 @@ def _restore_policy(policy_path: Path, had_policy: bool, original_policy_bytes: 
         pass
 
 
+def _resolve_adapter_dest(target: AdapterTarget, dest: Path | None, home: Path) -> Path:
+    if dest is None:
+        if target == "skill":
+            return home / ".agents" / "skills" / "skill-scanner"
+        return home / ".agents" / "plugins" / "skill-scanner"
+
+    raw_dest = Path(dest).expanduser()
+    resolved = raw_dest.resolve()
+    known_roots = {
+        (home / ".agents" / "skills").resolve(),
+        (home / ".agents" / "plugins").resolve(),
+        (home / ".claude" / "skills").resolve(),
+        (home / ".claude" / "plugins").resolve(),
+        (home / ".gemini" / "config" / "plugins").resolve(),
+        (home / ".config" / "opencode" / "skills").resolve(),
+    }
+    if resolved in known_roots:
+        return resolved / "skill-scanner"
+    if (
+        raw_dest.name != "skill-scanner"
+        and resolved.is_dir()
+        and not (resolved / "SKILL.md").is_file()
+        and not (resolved / "plugin.json").is_file()
+    ):
+        return resolved / "skill-scanner"
+    return resolved
+
+
 def install_adapter(
     target: AdapterTarget,
     *,
+    dest: Path | None = None,
     dry_run: bool = False,
     force: bool = False,
     home_dir: Path | None = None,
@@ -151,17 +180,14 @@ def install_adapter(
     cfg_dir = (config_dir if config_dir is not None else default_config_dir()).resolve()
     rec_cache = (cache_dir if cache_dir is not None else default_cache_dir()).resolve()
 
-    if target == "antigravity-skill":
+    if target == "skill":
         src_dir = root / "adapters" / "skill" / "skill-scanner"
-        dest_dir = home / ".agents" / "skills" / "skill-scanner"
-    elif target == "claude-skill":
-        src_dir = root / "adapters" / "skill" / "skill-scanner"
-        dest_dir = home / ".claude" / "skills" / "skill-scanner"
-    elif target == "antigravity-plugin":
-        src_dir = root / "adapters" / "antigravity-plugin"
-        dest_dir = home / ".gemini" / "config" / "plugins" / "skill-scanner"
+    elif target == "plugin":
+        src_dir = root / "adapters" / "plugin"
     else:
         raise ValueError(f"Unsupported adapter target: {target}")
+
+    dest_dir = _resolve_adapter_dest(target, dest, home)
 
     if not src_dir.is_dir():
         raise FileNotFoundError(f"Adapter source directory missing: {src_dir}")
@@ -195,7 +221,7 @@ def install_adapter(
             "files": planned_files,
             "policy_path": str(policy_path),
             "self_scan_verdict": str(stage_report.verdict),
-            "claude_hook_example": str(root / "adapters" / "claude-code" / "hooks.example.json"),
+            "hook_example": str(root / "adapters" / "hooks" / "pre-tool-use.example.json"),
         }
 
     dest_dir.parent.mkdir(parents=True, exist_ok=True)

@@ -6,8 +6,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "<skill-scanner-bin> hook-check --harness claude-code",
-            "timeout": 5
+            "command": "<skill-scanner-bin> hook-check --format hook-output",
+            "timeout": 15
           }
         ]
       }

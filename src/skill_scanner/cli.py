@@ -6,7 +6,6 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Literal
 
 from . import __version__
 
@@ -35,18 +34,36 @@ def _build_parser() -> argparse.ArgumentParser:
     app_p.add_argument("--force-unsafe", action="store_true", help="Require interactive TTY confirmation to override BLOCK.")
 
     hook_p = sub.add_parser("hook-check", help="Evaluate a PreToolUse hook payload from stdin.")
-    hook_p.add_argument("--harness", choices=["antigravity", "claude-code"], required=True)
+    hook_p.add_argument(
+        "--format",
+        choices=["auto", "tool-call", "hook-output"],
+        default="auto",
+        help="Hook event JSON schema (default: auto-detect from stdin).",
+    )
+    hook_p.add_argument("--harness", dest="_legacy_harness", default=None, help=argparse.SUPPRESS)
 
-    inst_p = sub.add_parser("install-adapter", help="Explicitly install cross-harness skill or hook adapters.")
-    inst_p.add_argument("--target", choices=["antigravity-skill", "antigravity-plugin", "claude-skill"], required=True)
+    inst_p = sub.add_parser("install-adapter", help="Explicitly install portable skill or hook plugin adapters.")
+    inst_p.add_argument("--target", choices=["skill", "plugin"], required=True)
+    inst_p.add_argument(
+        "--dest",
+        help="Optional destination directory (defaults to ~/.agents/skills/skill-scanner or ~/.agents/plugins/skill-scanner).",
+    )
     inst_p.add_argument("--dry-run", action="store_true", help="Preview installation paths without modifying disk.")
     inst_p.add_argument("--force", action="store_true", help="Overwrite existing destination files.")
 
     safe_p = sub.add_parser("install-safe", help="Quarantine-scan, strip unsafe files/hooks, re-verify, and install only clean skill files.")
     safe_p.add_argument("target", help="Local path, .zip/.tar.gz, GitHub URL, or HTTPS URL.")
     safe_p.add_argument("--skill", dest="skill_name", help="Specific skill name/folder when repo bundles multiple skills.")
-    safe_p.add_argument("--harness", choices=["antigravity", "claude", "codex"], default="antigravity")
-    safe_p.add_argument("--dest", help="Optional custom destination directory.")
+    safe_p.add_argument(
+        "--all",
+        dest="install_all",
+        action="store_true",
+        help="Install all discovered skills in a multi-skill bundle into <dest>/<slug>.",
+    )
+    safe_p.add_argument(
+        "--dest",
+        help="Destination skills root (installs into <dest>/<slug>) or exact skill folder. Defaults to ~/.agents/skills/<slug>.",
+    )
     safe_p.add_argument("--allow-warn", action="store_true", help="Permit WARN verdict after sanitization (default requires PASS).")
     safe_p.add_argument("--dry-run", action="store_true", help="Preview kept/stripped files without installing.")
     safe_p.add_argument("--force", action="store_true", help="Overwrite existing destination directory.")
@@ -136,9 +153,11 @@ def _run_approve(args: argparse.Namespace) -> int:
 
 
 def _run_hook_check(args: argparse.Namespace) -> int:
-    from .hooks import evaluate_hook
+    from .hooks import HookFormat, evaluate_hook
 
-    harness: Literal["antigravity", "claude-code"] = args.harness
+    hook_format: HookFormat = args.format
+    if hook_format == "auto" and args._legacy_harness is not None:
+        hook_format = "hook-output" if args._legacy_harness == "claude-code" else "tool-call"
     try:
         raw = sys.stdin.read()
         payload = json.loads(raw) if raw.strip() else {}
@@ -147,7 +166,7 @@ def _run_hook_check(args: argparse.Namespace) -> int:
     except json.JSONDecodeError:
         payload = {}
 
-    decision = evaluate_hook(payload, harness=harness)
+    decision = evaluate_hook(payload, hook_format=hook_format)
     print(json.dumps(decision))
     return 0
 
@@ -158,6 +177,7 @@ def _run_install_adapter(args: argparse.Namespace) -> int:
     try:
         result = install_adapter(
             args.target,
+            dest=Path(args.dest) if args.dest else None,
             dry_run=args.dry_run,
             force=args.force,
         )
@@ -183,7 +203,7 @@ def _run_install_safe(args: argparse.Namespace) -> int:
         result = install_safe(
             args.target,
             skill_name=args.skill_name,
-            harness=args.harness,
+            install_all=args.install_all,
             dest=Path(args.dest) if args.dest else None,
             allow_warn=args.allow_warn,
             dry_run=args.dry_run,
@@ -217,6 +237,11 @@ def _run_install_safe(args: argparse.Namespace) -> int:
         return 2
 
     print(json.dumps(result, indent=2))
+    failed = result.get("failed")
+    if isinstance(failed, list) and failed:
+        if any(isinstance(item, dict) and item.get("error_type") == "unsafe" for item in failed):
+            return 20
+        return 2
     return 0
 
 

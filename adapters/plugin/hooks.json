@@ -6,8 +6,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "<skill-scanner-bin> hook-check --harness antigravity",
-            "timeout": 5
+            "command": "<skill-scanner-bin> hook-check",
+            "timeout": 15
           }
         ]
       }

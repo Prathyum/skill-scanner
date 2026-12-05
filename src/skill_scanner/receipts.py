@@ -238,6 +238,16 @@ def compute_path_bundle_sha256(path: Path) -> str:
     return bundle_sha256
 
 
+def is_receipt_expired(receipt: Receipt, *, now: datetime | None = None) -> bool:
+    """Return True if the receipt's 7-day TTL has elapsed."""
+    current_time = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    try:
+        expires_at = _parse_iso_utc(receipt.expires_at)
+    except ValueError:
+        return False
+    return current_time > expires_at
+
+
 def verify_bundle_receipt(
     path: Path,
     *,

@@ -1,9 +1,9 @@
-"""Precision PreToolUse hook evaluator for Antigravity and Claude Code.
+"""Precision PreToolUse hook evaluator supporting standard agent hook schemas.
 
-Supported harness event formats:
-- ``antigravity``: expects ``{"toolCall": {"name": <tool>, "args": <dict>}, "cwd": <optional str>}``
+Supported PreToolUse event formats (auto-detected by default):
+- ``tool-call``: expects ``{"toolCall": {"name": <tool>, "args": <dict>}, "cwd": <optional str>}``
   and returns ``{"decision": "allow" | "deny" | "force_ask", "reason"?: str}``.
-- ``claude-code``: expects ``{"tool_name": <tool>, "tool_input": <dict>, "cwd": <optional str>}``
+- ``hook-output``: expects ``{"tool_name": <tool>, "tool_input": <dict>, "cwd": <optional str>}``
   and returns ``{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow" | "deny" | "ask", ...}}``.
 
 Inspected tool classes and roots:
@@ -13,7 +13,8 @@ Inspected tool classes and roots:
   referenced bundle paths and install patterns.
 - ``_known_customization_roots`` plus upward ``SKILL.md`` / plugin manifest discovery:
   every existing candidate root must be verified (any ``blocked`` root denies immediately;
-  any unverified or erroring root triggers ``force_ask`` / ``ask``).
+  expired receipts are automatically re-scanned; any unverified or erroring root triggers
+  ``force_ask`` / ``ask``).
 """
 
 from __future__ import annotations
@@ -29,7 +30,10 @@ from pathlib import Path
 from typing import Literal
 
 from .intake import IntakeError
-from .receipts import verify_bundle_receipt
+from .receipts import is_receipt_expired, verify_bundle_receipt
+
+HookFormat = Literal["auto", "tool-call", "hook-output"]
+_ResolvedHookFormat = Literal["tool-call", "hook-output"]
 
 _FILE_TOOLS = {
     "read_file",
@@ -209,7 +213,7 @@ def _is_recognized_scanner_command(
 
 @dataclass
 class HookPolicy:
-    """Trusted paths policy defaulting to Antigravity built-ins only (Option B)."""
+    """Trusted paths policy defaulting to built-in customizations only (Option B)."""
 
     trusted_paths: list[Path] = field(default_factory=list)
     trusted_scanner_bins: list[Path] = field(default_factory=list)
@@ -227,7 +231,7 @@ def default_policy_path() -> Path:
 
 
 def load_policy(policy_path: Path | None = None, *, home_dir: Path | None = None) -> HookPolicy:
-    """Load policy.json trusting built-in Antigravity customizations plus explicit entries."""
+    """Load policy.json trusting built-in customization roots plus explicit entries."""
     home = (home_dir or Path.home()).resolve()
     trusted = [(home / ".gemini" / "antigravity" / "builtin").resolve()]
     trusted_bins: list[Path] = []
@@ -275,12 +279,22 @@ def load_policy(policy_path: Path | None = None, *, home_dir: Path | None = None
     return HookPolicy(trusted_paths=trusted, trusted_scanner_bins=trusted_bins)
 
 
+def _detect_hook_format(payload: object, hook_format: HookFormat) -> _ResolvedHookFormat:
+    if hook_format == "tool-call":
+        return "tool-call"
+    if hook_format == "hook-output":
+        return "hook-output"
+    if isinstance(payload, dict) and ("tool_name" in payload or "tool_input" in payload):
+        return "hook-output"
+    return "tool-call"
+
+
 def _format_decision(
-    harness: Literal["antigravity", "claude-code"],
+    hook_format: _ResolvedHookFormat,
     decision: Literal["allow", "deny", "force_ask"],
     reason: str = "",
 ) -> dict[str, object]:
-    if harness == "claude-code":
+    if hook_format == "hook-output":
         mapped = "ask" if decision == "force_ask" else decision
         out: dict[str, object] = {
             "hookEventName": "PreToolUse",
@@ -387,7 +401,7 @@ def _check_roots_receipts(
 
     for root in existing_roots:
         try:
-            status, _code, _rec = verify_bundle_receipt(root, cache_dir=cache_dir)
+            status, _code, rec = verify_bundle_receipt(root, cache_dir=cache_dir)
         except IntakeError:
             if first_failure is None:
                 first_failure = (
@@ -396,6 +410,28 @@ def _check_roots_receipts(
                 )
             continue
 
+        if status == "unverified" and rec is not None and is_receipt_expired(rec):
+            from .pipeline import scan_target
+
+            try:
+                scan_target(str(root), cache_dir=cache_dir)
+                status, _code, rec = verify_bundle_receipt(root, cache_dir=cache_dir)
+            except IntakeError:
+                if first_failure is None:
+                    first_failure = (
+                        "force_ask",
+                        f"Automatic rescan failed for skill/plugin bundle at {root}; scan manually first.",
+                    )
+                continue
+
+            if status == "unverified" and rec is not None and rec.verdict == "WARN":
+                if first_failure is None:
+                    first_failure = (
+                        "force_ask",
+                        f"Automatic rescan of '{root}' returned WARN (score {rec.score}/100). If the user allows this action, ask whether they want to run `skill-scan approve '{root}'` to approve it for 7 days.",
+                    )
+                continue
+
         if status == "blocked":
             return (
                 "deny",
@@ -403,6 +439,12 @@ def _check_roots_receipts(
             )
         if status == "verified":
             verified_count += 1
+        elif status == "unverified" and rec is not None and rec.verdict == "WARN":
+            if first_failure is None:
+                first_failure = (
+                    "force_ask",
+                    f"Skill/plugin at '{root}' has an unapproved WARN receipt (score {rec.score}/100). If the user allows this action, ask whether they want to run `skill-scan approve '{root}'` to approve it for 7 days.",
+                )
         elif first_failure is None:
             first_failure = (
                 "force_ask",
@@ -424,7 +466,7 @@ def _check_roots_receipts(
 
 def _validate_hook_payload(
     payload: dict[str, object],
-    harness: Literal["antigravity", "claude-code"],
+    hook_format: _ResolvedHookFormat,
 ) -> tuple[bool, str]:
     """Verify PreToolUse hook event shape; fail closed on malformed payloads."""
     if not isinstance(payload, dict):
@@ -433,7 +475,7 @@ def _validate_hook_payload(
     if "cwd" in payload and payload["cwd"] is not None and not isinstance(payload["cwd"], str):
         return False, _MALFORMED_PAYLOAD_REASON
 
-    if harness == "antigravity":
+    if hook_format == "tool-call":
         tool_call = payload.get("toolCall")
         if not isinstance(tool_call, dict):
             return False, _MALFORMED_PAYLOAD_REASON
@@ -445,7 +487,7 @@ def _validate_hook_payload(
             return False, _MALFORMED_PAYLOAD_REASON
         return True, ""
 
-    if harness == "claude-code":
+    if hook_format == "hook-output":
         name = payload.get("tool_name")
         if not isinstance(name, str) or not name.strip():
             return False, _MALFORMED_PAYLOAD_REASON
@@ -459,12 +501,12 @@ def _validate_hook_payload(
 
 def _extract_input(
     payload: dict[str, object],
-    harness: Literal["antigravity", "claude-code"],
+    hook_format: _ResolvedHookFormat,
 ) -> tuple[str, dict[str, object], Path | None]:
     raw_cwd = payload.get("cwd")
     cwd = Path(str(raw_cwd)).expanduser().resolve() if isinstance(raw_cwd, str) and raw_cwd else None
 
-    if harness == "claude-code":
+    if hook_format == "hook-output":
         name = str(payload.get("tool_name", ""))
         args = payload.get("tool_input")
         return name, args if isinstance(args, dict) else {}, cwd
@@ -480,25 +522,29 @@ def _extract_input(
 def evaluate_hook(
     payload: dict[str, object],
     *,
-    harness: Literal["antigravity", "claude-code"],
+    hook_format: HookFormat = "auto",
     cache_dir: Path | None = None,
     policy_path: Path | None = None,
     home_dir: Path | None = None,
+    **_legacy: object,
 ) -> dict[str, object]:
     """Evaluate a PreToolUse hook event without slowing down normal workspace work."""
-    valid, err_reason = _validate_hook_payload(payload, harness)
+    if hook_format == "auto" and "harness" in _legacy:
+        hook_format = "hook-output" if _legacy["harness"] == "claude-code" else "tool-call"
+    effective_format = _detect_hook_format(payload, hook_format)
+    valid, err_reason = _validate_hook_payload(payload, effective_format)
     if not valid:
-        return _format_decision(harness, "force_ask", err_reason)
+        return _format_decision(effective_format, "force_ask", err_reason)
 
     home = (home_dir or Path.home()).resolve()
     policy = load_policy(policy_path, home_dir=home)
-    tool_name, args, cwd = _extract_input(payload, harness)
+    tool_name, args, cwd = _extract_input(payload, effective_format)
 
     if tool_name in _FILE_TOOLS:
         for key in ("file_path", "Path", "TargetFile", "AbsolutePath"):
             val = args.get(key)
             if val is not None and not isinstance(val, str):
-                return _format_decision(harness, "force_ask", _MALFORMED_PAYLOAD_REASON)
+                return _format_decision(effective_format, "force_ask", _MALFORMED_PAYLOAD_REASON)
         raw_path = (
             args.get("file_path")
             or args.get("Path")
@@ -506,33 +552,33 @@ def evaluate_hook(
             or args.get("AbsolutePath")
         )
         if not isinstance(raw_path, str) or not raw_path.strip():
-            return _format_decision(harness, "allow")
+            return _format_decision(effective_format, "allow")
         target = Path(raw_path).expanduser()
         if not target.is_absolute() and cwd is not None:
             target = cwd / target
 
         if _is_trusted(target, policy):
-            return _format_decision(harness, "allow")
+            return _format_decision(effective_format, "allow")
 
         roots = _resolve_bundle_roots(target, home, cwd)
         if not roots:
-            return _format_decision(harness, "allow")
+            return _format_decision(effective_format, "allow")
 
         decision, reason = _check_roots_receipts(roots, cache_dir=cache_dir)
-        return _format_decision(harness, decision, reason)
+        return _format_decision(effective_format, decision, reason)
 
     if tool_name in _CMD_TOOLS:
         for key in ("command", "CommandLine"):
             val = args.get(key)
             if val is not None and not isinstance(val, str):
-                return _format_decision(harness, "force_ask", _MALFORMED_PAYLOAD_REASON)
+                return _format_decision(effective_format, "force_ask", _MALFORMED_PAYLOAD_REASON)
         raw_cmd = args.get("command") or args.get("CommandLine")
         if not isinstance(raw_cmd, str) or not raw_cmd.strip():
-            return _format_decision(harness, "allow")
+            return _format_decision(effective_format, "allow")
         cmd = raw_cmd.strip()
 
         if _is_recognized_scanner_command(cmd, policy=policy, cwd=cwd):
-            return _format_decision(harness, "allow")
+            return _format_decision(effective_format, "allow")
 
         try:
             tokens = shlex.split(cmd)
@@ -555,16 +601,16 @@ def evaluate_hook(
                 if roots:
                     decision, reason = _check_roots_receipts(roots, cache_dir=cache_dir)
                     if decision != "allow":
-                        return _format_decision(harness, decision, reason)
+                        return _format_decision(effective_format, decision, reason)
 
         for pat in _INSTALL_PATTERNS:
             if pat.search(cmd):
                 return _format_decision(
-                    harness,
+                    effective_format,
                     "force_ask",
                     "Command installs or fetches an external skill/plugin. Scan it with skill-scan first.",
                 )
 
-        return _format_decision(harness, "allow")
+        return _format_decision(effective_format, "allow")
 
-    return _format_decision(harness, "allow")
+    return _format_decision(effective_format, "allow")

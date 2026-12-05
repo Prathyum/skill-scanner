@@ -337,7 +337,7 @@ def parse_github_url(url: str) -> GitHubTarget | None:
     if parsed.scheme != "https" or not parsed.hostname:
         return None
     host = parsed.hostname.lower()
-    parts = [p for p in parsed.path.split("/") if p]
+    parts = [urllib.parse.unquote(p) for p in parsed.path.split("/") if p]
 
     if host == "raw.githubusercontent.com" and len(parts) >= 4:
         owner, repo, ref = parts[0], parts[1], parts[2]
@@ -397,7 +397,10 @@ def _read_bounded_stream(resp: object, max_bytes: int, url: str) -> bytes:
             break
         total += len(chunk)
         if total > max_bytes:
-            raise IntakeError(f"Remote payload exceeded {max_bytes} byte limit for {redact_source_url(url)}")
+            raise IntakeError(
+                f"Remote payload exceeded {max_bytes} byte limit for {redact_source_url(url)}. "
+                "For large repositories, sparse-clone locally and scan the skill folder directly."
+            )
         chunks.append(chunk)
     return b"".join(chunks)
 
@@ -629,6 +632,52 @@ def _extract_targz_safe(
         raise IntakeError(f"Invalid tar.gz archive: {exc}") from exc
 
     return extracted
+
+
+def _find_unique_case_insensitive_prefix(
+    raw_bytes: bytes,
+    *,
+    strip_first_component: bool,
+    subpath_prefix: str,
+    max_headers: int,
+) -> str | None:
+    """Return the unique canonical subpath casing in a tar.gz archive if unambiguous."""
+    norm_prefix = subpath_prefix.strip("/")
+    if not norm_prefix:
+        return None
+    lower_prefix = norm_prefix.lower()
+    header_count = 0
+    matched_casings: set[str] = set()
+
+    try:
+        with tarfile.open(fileobj=io.BytesIO(raw_bytes), mode="r:gz") as tf:
+            while (member := tf.next()) is not None:
+                header_count += 1
+                if header_count > max_headers:
+                    return None
+                if member.isdir():
+                    continue
+                rel = _normalize_archive_relpath(member.name)
+                if rel is None:
+                    continue
+                if strip_first_component:
+                    slash_idx = rel.find("/")
+                    if slash_idx == -1:
+                        continue
+                    rel = rel[slash_idx + 1 :]
+                    if not rel:
+                        continue
+                rel_lower = rel.lower()
+                if rel_lower == lower_prefix or rel_lower.startswith(lower_prefix + "/"):
+                    matched_casings.add(rel[: len(norm_prefix)])
+                    if len(matched_casings) > 1:
+                        return None
+    except (tarfile.TarError, EOFError, zlib.error, OSError):
+        return None
+
+    if len(matched_casings) == 1:
+        return next(iter(matched_casings))
+    return None
 
 
 def _is_volatile_rel_path(rel_posix: str) -> bool:
@@ -1379,6 +1428,23 @@ def _stage_remote(
                 max_uncompressed=max_uncompressed_bytes,
                 max_ratio=max_ratio,
             )
+            if extracted == 0 and gh.subpath:
+                canonical_subpath = _find_unique_case_insensitive_prefix(
+                    tar_bytes,
+                    strip_first_component=True,
+                    subpath_prefix=gh.subpath,
+                    max_headers=max(max_files * 20, 100),
+                )
+                if canonical_subpath is not None and canonical_subpath != gh.subpath:
+                    extracted = _extract_targz_safe(
+                        tar_bytes,
+                        tmp_root,
+                        strip_first_component=True,
+                        subpath_prefix=canonical_subpath,
+                        max_files=max_files,
+                        max_uncompressed=max_uncompressed_bytes,
+                        max_ratio=max_ratio,
+                    )
             if extracted == 0:
                 raise IntakeError(
                     f"No files matched GitHub target subpath '{gh.subpath or '.'}' in {redact_source_url(url)}"

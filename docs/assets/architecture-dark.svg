@@ -124,7 +124,7 @@
         <rect x="764" y="192" width="36" height="12" rx="2" fill="none" stroke="#f06a5d" stroke-width="0.8" stroke-opacity="0.55"/>
         <text x="782" y="201" fill="#f06a5d" font-size="7" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace" text-anchor="middle" letter-spacing="0.08em">GATE</text>
         <text x="860" y="218" fill="#edf2f7" font-size="12" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" text-anchor="middle">PreToolUse Hook</text>
-        <text x="860" y="234" fill="#a8b5c7" font-size="9" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace" text-anchor="middle">Antigravity, Claude, Codex</text>
+        <text x="860" y="234" fill="#a8b5c7" font-size="9" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace" text-anchor="middle">Any Coding Agent / Harness</text>
 
         <!-- Node 8: Blocked Path -->
         <rect x="756" y="292" width="208" height="64" rx="6" fill="#131922"/>
