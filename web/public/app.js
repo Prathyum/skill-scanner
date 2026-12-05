@@ -1693,7 +1693,7 @@
       state.health = { ...state.health, ...data };
       const limitLabel = formatBytes(state.health.max_upload_bytes);
       els.healthPill.textContent = `v${state.health.scanner_version} · max ${limitLabel}`;
-      els.uploadLimitNote.textContent = `Your browser skips .git/objects, node_modules, .venv, and __pycache__, while keeping .git/hooks and .git/config so nothing suspicious slips past. Upload limit: ${limitLabel}.`;
+      els.uploadLimitNote.textContent = `Skips node_modules and .venv; keeps .git/hooks and .git/config. Max ${limitLabel}.`;
     } catch {
       els.healthPill.textContent = "Engine offline";
     }

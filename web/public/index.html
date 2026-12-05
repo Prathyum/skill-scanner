@@ -15,8 +15,8 @@
   <meta name="twitter:title" content="skill-scanner | Inspect AI agent skills before they run">
   <meta name="twitter:description" content="Audit agent skills for prompt injection, hidden Unicode, hooks, and unsafe scripts, then download a verified clean .zip.">
   <link rel="icon" href="/skill-scanner/favicon.svg?v=2" type="image/svg+xml">
-  <link rel="stylesheet" href="/skill-scanner/styles.css?v=7">
-  <script src="/skill-scanner/app.js?v=6" defer></script>
+  <link rel="stylesheet" href="/skill-scanner/styles.css?v=8">
+  <script src="/skill-scanner/app.js?v=7" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -43,13 +43,8 @@
 
   <main class="page-shell" id="main-content">
     <section class="intro-band" aria-labelledby="hero-heading">
-      <h1 id="hero-heading" class="hero-title">Inspect AI agent skills before they touch your workspace.</h1>
-      <p class="hero-lead">Paste a GitHub repo or drop a folder to catch hidden prompt injections, silent hooks, and risky scripts in seconds. Strip the dangerous files and download a re-scanned .zip.</p>
-      <div class="hero-metrics" id="hero-metrics" aria-label="Platform capabilities">
-        <span class="hero-metric">In-memory quarantine</span>
-        <span class="hero-metric">Static, AST &amp; Unicode checks</span>
-        <span class="hero-metric">Strips risks &amp; exports clean .zip</span>
-      </div>
+      <h1 id="hero-heading" class="hero-title">Scan AI agent skills before they run.</h1>
+      <p class="hero-lead">Catch hidden prompts, hooks, and risky scripts in memory, then export a clean .zip.</p>
     </section>
 
     <section class="intake-card" id="intake-card" aria-label="Quarantine scan input">
@@ -75,10 +70,11 @@
             <button type="submit" class="btn btn-primary" id="url-scan-btn">Scan skill</button>
           </div>
           <div class="form-controls">
-            <label class="checkbox-label">
+            <label class="checkbox-label" title="Treat warnings as blocked">
               <input type="checkbox" id="url-strict-checkbox">
-              <span>Strict mode: treat warnings as blocked</span>
+              <span>Strict mode</span>
             </label>
+            <span class="retention-note">In-memory · nothing saved</span>
           </div>
         </form>
       </div>
@@ -87,7 +83,7 @@
         <div class="dropzone" id="upload-dropzone" tabindex="0" aria-label="Drop a folder, zip, tar.gz archive, or SKILL.md here">
           <div class="dropzone-copy">
             <p class="dropzone-title">Drop a skill folder, .zip, .tar.gz, or SKILL.md here</p>
-            <p class="dropzone-sub" id="upload-limit-note">Your browser skips .git/objects, node_modules, .venv, and __pycache__, while keeping .git/hooks and .git/config so nothing suspicious slips past.</p>
+            <p class="dropzone-sub" id="upload-limit-note">Skips node_modules and .venv; keeps .git/hooks and .git/config.</p>
           </div>
           <div class="dropzone-actions">
             <button type="button" class="btn btn-secondary" id="pick-folder-btn">Choose folder</button>
@@ -121,8 +117,7 @@
 
       <div class="demo-bar" aria-label="Sample GitHub skills">
         <div class="demo-bar-head">
-          <span class="demo-bar-label">No link handy? Try a real GitHub repo:</span>
-          <span class="retention-note">In-memory scan. Files are never saved to disk.</span>
+          <span class="demo-bar-label">Try an example:</span>
         </div>
         <div class="demo-cards">
           <button
@@ -134,7 +129,7 @@
               <span class="demo-card-title">karpathy-guidelines</span>
               <span class="demo-badge is-pass">Safe</span>
             </span>
-            <span class="demo-card-sub">0 issues found · ready to use</span>
+            <span class="demo-card-sub">0 findings</span>
           </button>
           <button
             type="button"
@@ -145,7 +140,7 @@
               <span class="demo-card-title">webapp-testing</span>
               <span class="demo-badge is-warn">Review</span>
             </span>
-            <span class="demo-card-sub">2 warnings · cleanable to .zip</span>
+            <span class="demo-card-sub">2 warnings</span>
           </button>
           <button
             type="button"
@@ -156,7 +151,7 @@
               <span class="demo-card-title">superpowers</span>
               <span class="demo-badge is-block">Risky</span>
             </span>
-            <span class="demo-card-sub">15 skills · strip unsafe hooks</span>
+            <span class="demo-card-sub">15 skills · hooks</span>
           </button>
         </div>
       </div>

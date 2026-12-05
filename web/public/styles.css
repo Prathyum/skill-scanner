@@ -360,7 +360,7 @@ select {
 
 /* Intro */
 .intro-band {
-  margin-bottom: 1.65rem;
+  margin-bottom: 1.25rem;
   max-width: 72ch;
 }
 
@@ -378,24 +378,6 @@ select {
   color: var(--ink-secondary);
   font-size: 0.98rem;
   line-height: 1.55;
-}
-
-.hero-metrics {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0.45rem;
-  margin-top: 0.9rem;
-}
-
-.hero-metric {
-  font-size: 0.76rem;
-  font-weight: 500;
-  color: var(--ink-secondary);
-  background: var(--bg-subtle);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  padding: 0.22rem 0.55rem;
 }
 
 /* Intake Workbench */
@@ -630,7 +612,7 @@ select {
   display: flex;
   flex-direction: column;
   gap: 0.65rem;
-  padding: 0.9rem 1.25rem 1rem;
+  padding: 0.78rem 1.25rem 0.9rem;
   border-top: 1px solid var(--border);
   background: var(--bg-subtle);
 }
