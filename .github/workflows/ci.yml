@@ -50,3 +50,35 @@ jobs:
         run: |
           uv export --locked --all-packages --no-emit-workspace --format requirements-txt --no-hashes -o requirements-ci.txt
           uvx pip-audit==2.10.1 -r requirements-ci.txt --no-deps
+
+  deploy:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: vercel-production
+      cancel-in-progress: false
+    env:
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Verify Vercel deployment secrets are configured
+        run: |
+          for var in VERCEL_TOKEN VERCEL_ORG_ID VERCEL_PROJECT_ID; do
+            if [ -z "${!var}" ]; then
+              echo "::error::Missing required GitHub secret: $var"
+              exit 1
+            fi
+          done
+
+      - name: Install Vercel CLI
+        run: npm install -g vercel
+
+      - name: Pull Vercel production settings
+        run: vercel pull --yes --environment=production
+
+      - name: Deploy to Vercel production
+        run: vercel deploy --prod --yes
