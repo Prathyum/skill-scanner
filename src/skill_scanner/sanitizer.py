@@ -221,8 +221,11 @@ class _SkillCandidateRecord:
     final_slug: str
 
     def to_public(self) -> dict[str, str]:
+        # Root SKILL.md bundles have subpath ".", so keep id as final_slug to
+        # preserve a safe, non-traversal selector identifier across CLI/API/UI.
+        candidate_id = self.final_slug if self.rel_subpath == "." else self.rel_subpath
         return {
-            "id": self.rel_subpath,
+            "id": candidate_id,
             "subpath": self.rel_subpath,
             "slug": self.final_slug,
             "declared_name": self.declared_name,

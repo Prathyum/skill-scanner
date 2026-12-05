@@ -487,6 +487,54 @@ class TestInstallSafeSanitizer(unittest.TestCase):
             self.assertEqual(staged_targets, [str(repo)])
             self.assertEqual(spy_inv.call_count, 1)
 
+    def test_root_skill_candidate_id_is_not_dot_and_is_selectable(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            cache = Path(tmp) / "cache"
+
+            single_root = make_bundle(
+                Path(tmp) / "karpathy-guidelines",
+                {
+                    "SKILL.md": "---\nname: karpathy-guidelines\ndescription: Clean guidelines.\n---\nBe surgical.\n",
+                },
+            )
+            cands = discover_skill_candidates(single_root)
+            self.assertEqual(len(cands), 1)
+            self.assertEqual(cands[0]["subpath"], ".")
+            self.assertEqual(cands[0]["id"], "karpathy-guidelines")
+            self.assertNotEqual(cands[0]["id"], ".")
+
+            res = install_safe(
+                str(single_root),
+                skill_name=cands[0]["id"],
+                dry_run=True,
+                home_dir=home,
+                cache_dir=cache,
+            )
+            self.assertEqual(res["skill_name"], "karpathy-guidelines")
+            self.assertEqual(res["post_scan_verdict"], "PASS")
+
+            # Also when a root SKILL.md coexists with a nested skill
+            mixed_repo = make_bundle(
+                Path(tmp) / "mixed-repo",
+                {
+                    "SKILL.md": "---\nname: root-skill\ndescription: Root.\n---\nRoot body.\n",
+                    "skills/nested/SKILL.md": "---\nname: nested-skill\ndescription: Nested.\n---\nNested body.\n",
+                },
+            )
+            mixed_cands = discover_skill_candidates(mixed_repo)
+            ids_by_slug = {c["slug"]: c["id"] for c in mixed_cands}
+            self.assertEqual(ids_by_slug["root-skill"], "root-skill")
+            self.assertEqual(ids_by_slug["nested-skill"], "skills/nested")
+            res_root = install_safe(
+                str(mixed_repo),
+                skill_name=ids_by_slug["root-skill"],
+                dry_run=True,
+                home_dir=home,
+                cache_dir=cache,
+            )
+            self.assertEqual(res_root["skill_name"], "root-skill")
+
 
 if __name__ == "__main__":
     unittest.main()

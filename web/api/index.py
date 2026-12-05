@@ -437,6 +437,13 @@ async def scan_demo(
     return JSONResponse(status_code=200, content=result)
 
 
+def _clean_opt_str(value: str | None) -> str | None:
+    if value is None:
+        return None
+    stripped = value.strip()
+    return stripped or None
+
+
 @api_router.post("/sanitize/url")
 async def sanitize_url(request: Request, payload: SanitizeUrlRequest) -> Response:
     _enforce_rate_limit(request)
@@ -445,12 +452,12 @@ async def sanitize_url(request: Request, payload: SanitizeUrlRequest) -> Respons
     manifest, zip_bytes = await _run_bounded(
         _sanitize_url_worker,
         payload.url,
-        skill_name=payload.skill_name,
+        skill_name=_clean_opt_str(payload.skill_name),
         skill_names=payload.skill_names,
         allow_warn=payload.allow_warn,
         dry_run=payload.dry_run,
-        expected_bundle_sha256=payload.expected_bundle_sha256,
-        expected_resolved_source=payload.expected_resolved_source,
+        expected_bundle_sha256=_clean_opt_str(payload.expected_bundle_sha256),
+        expected_resolved_source=_clean_opt_str(payload.expected_resolved_source),
         resolver=resolver,
         opener=opener,
     )
@@ -481,12 +488,12 @@ async def sanitize_upload(
         run_sanitize_sync,
         str(target_path),
         display_source=display_source,
-        skill_name=skill_name,
+        skill_name=_clean_opt_str(skill_name),
         skill_names=skill_names,
         allow_warn=allow_warn,
         dry_run=dry_run,
-        expected_bundle_sha256=expected_bundle_sha256,
-        expected_resolved_source=expected_resolved_source,
+        expected_bundle_sha256=_clean_opt_str(expected_bundle_sha256),
+        expected_resolved_source=_clean_opt_str(expected_resolved_source),
         tmp_dir=tmp_dir,
     )
     return _zip_or_manifest_response(manifest, zip_bytes)
@@ -506,11 +513,11 @@ async def sanitize_demo(
         run_sanitize_sync,
         str(target_path),
         display_source=display_source,
-        skill_name=opts.skill_name,
+        skill_name=_clean_opt_str(opts.skill_name),
         skill_names=opts.skill_names,
         allow_warn=opts.allow_warn,
         dry_run=opts.dry_run,
-        expected_bundle_sha256=opts.expected_bundle_sha256,
+        expected_bundle_sha256=_clean_opt_str(opts.expected_bundle_sha256),
         tmp_dir=tmp_dir,
     )
     return _zip_or_manifest_response(manifest, zip_bytes)

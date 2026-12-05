@@ -1032,7 +1032,11 @@
   }
 
   function getSkillId(skill) {
-    return (skill && (skill.id || skill.slug)) || "";
+    if (!skill) {
+      return "";
+    }
+    const rawId = skill.id && skill.id !== "." ? skill.id : "";
+    return rawId || skill.slug || "";
   }
 
   function isRestoredUploadWithoutFiles() {
@@ -1600,11 +1604,12 @@
       return;
     }
     const selectVal = els.sanitizeSkillSelect.value || null;
-    let skillName = selectVal;
     let skillNames = overrideSkillNames || null;
-    if (!skillNames && selectVal === "__selected__") {
-      skillNames = Array.from(state.selectedSkills);
+    let skillName = selectVal === "__selected__" ? null : selectVal;
+    if (skillNames) {
       skillName = null;
+    } else if (selectVal === "__selected__") {
+      skillNames = Array.from(state.selectedSkills);
     }
     if (skillNames && skillNames.length === 0) {
       showError(
@@ -1659,7 +1664,7 @@
         });
       } else {
         const fd = buildUploadFormData(input.uploadEntries, {
-          skill_name: skillName || "",
+          skill_name: skillName || undefined,
           skill_names: skillNames || undefined,
           allow_warn: allowWarn,
           dry_run: dryRun,

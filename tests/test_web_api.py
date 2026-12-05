@@ -835,6 +835,62 @@ class WebApiTests(unittest.TestCase):
         root_csp = next(h["value"] for h in header_sources["/(.*)"] if h["key"] == "Content-Security-Policy")
         self.assertEqual(root_csp, CONTENT_SECURITY_POLICY)
 
+    def test_root_subpath_skill_preview_download_and_blank_upload_skill_name(self) -> None:
+        # Mimics a GitHub subtree tarball (e.g. karpathy-guidelines) extracted to root "."
+        root_tgz = make_targz_bytes(
+            {
+                "SKILL.md": "---\nname: karpathy-guidelines\ndescription: Clean coding guidelines.\n---\n\n# Guidelines\n",
+            },
+            prefix="owner-repo-deadbeef/",
+        )
+        app.state.url_resolver = _public_dns_resolver
+        app.state.url_opener = lambda _url, _headers, _timeout: _FakeHTTPResponse(root_tgz)
+
+        scan = self.client.post(
+            "/api/scan/url",
+            json={"url": "https://github.com/owner/repo/tree/main"},
+        )
+        self.assertEqual(scan.status_code, 200)
+        body = scan.json()
+        skills = body["summary"]["detected_skills"]
+        self.assertEqual(len(skills), 1)
+        self.assertEqual(skills[0]["subpath"], ".")
+        self.assertEqual(skills[0]["id"], "karpathy-guidelines")
+
+        preview = self.client.post(
+            "/api/sanitize/url",
+            json={
+                "url": "https://github.com/owner/repo/tree/main",
+                "skill_name": skills[0]["id"],
+                "dry_run": True,
+                "expected_bundle_sha256": body["report"]["bundle_sha256"],
+            },
+        )
+        self.assertEqual(preview.status_code, 200)
+        self.assertEqual(preview.json()["skill_name"], "karpathy-guidelines")
+        self.assertEqual(preview.json()["post_scan_verdict"], "PASS")
+
+        download = self.client.post(
+            "/api/sanitize/url",
+            json={
+                "url": "https://github.com/owner/repo/tree/main",
+                "skill_name": skills[0]["id"],
+                "dry_run": False,
+                "expected_bundle_sha256": body["report"]["bundle_sha256"],
+            },
+        )
+        self.assertEqual(download.status_code, 200)
+        self.assertEqual(download.headers.get("content-type"), "application/zip")
+
+        # Blank multipart FormData skill_name="" must normalize to None rather than 422
+        upload_preview = self.client.post(
+            "/api/sanitize/upload",
+            files=[("files", ("SKILL.md", b"---\nname: local-root\ndescription: Safe.\n---\nBody.\n", "text/markdown"))],
+            data={"paths": "local-root/SKILL.md", "skill_name": "   ", "dry_run": "true"},
+        )
+        self.assertEqual(upload_preview.status_code, 200)
+        self.assertEqual(upload_preview.json()["skill_name"], "local-root")
+
 
 if __name__ == "__main__":
     unittest.main()
