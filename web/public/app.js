@@ -760,7 +760,7 @@
       if (repoLevelCount > 0) {
         parts.push(`${repoLevelCount} repo-level finding${repoLevelCount === 1 ? "" : "s"} outside skill folders`);
       }
-      els.reportPurpose.textContent = `${parts.join(", ")}. You can clean and download just the skills you select below.`;
+      els.reportPurpose.textContent = `${parts.join(", ")}. Select skills below to clean and export.`;
     } else {
       const skillName = report.declared_capabilities && report.declared_capabilities.name;
       els.reportTitle.textContent = skillName ? `${skillName} scan report` : "Scan report";
@@ -870,7 +870,7 @@
 
     if (repoLevelCount > 0) {
       els.skillsRepoBar.classList.remove("is-hidden");
-      els.skillsRepoNote.textContent = `${repoLevelCount} finding${repoLevelCount === 1 ? "" : "s"} are in repo hooks, configs, or tests outside skill folders and are removed automatically when cleaning.`;
+      els.skillsRepoNote.textContent = `${repoLevelCount} repo-level finding${repoLevelCount === 1 ? "" : "s"} (hooks, configs, tests), stripped automatically when cleaning.`;
       els.filterRepoFindingsBtn.textContent = `View repo-level findings (${repoLevelCount})`;
     } else {
       els.skillsRepoBar.classList.add("is-hidden");

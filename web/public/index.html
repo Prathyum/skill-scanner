@@ -16,7 +16,7 @@
   <meta name="twitter:description" content="Audit agent skills for prompt injection, hidden Unicode, hooks, and unsafe scripts, then download a verified clean .zip.">
   <link rel="icon" href="/skill-scanner/favicon.svg?v=2" type="image/svg+xml">
   <link rel="stylesheet" href="/skill-scanner/styles.css?v=8">
-  <script src="/skill-scanner/app.js?v=7" defer></script>
+  <script src="/skill-scanner/app.js?v=8" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -312,7 +312,7 @@
               <h3>Clean &amp; download .zip</h3>
               <span class="tag-pill mono-text" id="single-skill-badge"></span>
             </div>
-            <p class="single-clean-sub">Strip hooks, MCP configs, stealth rules, binaries, and risky scripts, then re-scan before building your .zip.</p>
+            <p class="single-clean-sub">Strips unsafe hooks, rules, and scripts, then re-scans before exporting .zip.</p>
           </div>
         </div>
 
@@ -411,7 +411,7 @@
     <section class="how-section" id="how-it-works" aria-labelledby="how-heading">
       <div class="how-head">
         <h2 id="how-heading" class="how-title">How quarantine scanning works</h2>
-        <p class="how-sub">Built for agent workflows (Claude Code, Codex CLI, Cursor, Antigravity, Gemini CLI) where reading one untrusted file can steer tool calls.</p>
+        <p class="how-sub">For Claude Code, Codex CLI, Cursor, Antigravity, and Gemini CLI.</p>
       </div>
       <figure class="how-visual-frame">
         <img class="how-diagram how-diagram-light" src="/skill-scanner/assets/pipeline-light.svg?v=2" alt="Quarantine scanning pipeline: untrusted repo or folder passes through in-memory static checks into a verified clean zip" width="1000" height="220">
@@ -423,27 +423,27 @@
             <span class="how-step-num mono-text" aria-hidden="true">1</span>
             <h3>Isolate &amp; unpack</h3>
           </div>
-          <p>Remote repos and archives extract in memory with symlink, path-traversal, and SSRF guards. Installers and git hooks never run.</p>
+          <p>Extracts repos and archives in memory with symlink and SSRF guards. Nothing executes.</p>
         </li>
         <li class="how-step-item">
           <div class="how-step-head">
             <span class="how-step-num mono-text" aria-hidden="true">2</span>
             <h3>Inspect every surface</h3>
           </div>
-          <p>Checks Python ASTs, shell commands, .mcp.json servers, hooks.json runners, hidden Unicode tags, and mismatches between SKILL.md claims and code.</p>
+          <p>Audits Python ASTs, shell commands, hooks, MCP configs, hidden Unicode, and claim mismatches.</p>
         </li>
         <li class="how-step-item">
           <div class="how-step-head">
             <span class="how-step-num mono-text" aria-hidden="true">3</span>
             <h3>Strip &amp; re-verify</h3>
           </div>
-          <p>Strips unsafe repo hooks, rules files, binaries, and hidden Unicode bytes, then re-scans every kept file before building your clean .zip.</p>
+          <p>Strips hooks, rules, binaries, and hidden bytes, then re-scans before building your .zip.</p>
         </li>
       </ol>
       <div class="closing-cta-bar">
         <div class="closing-cta-copy">
-          <h3>Ready to inspect a third-party skill?</h3>
-          <p>Paste any public GitHub skill URL or drop a local folder to inspect it in memory.</p>
+          <h3>Ready to scan a skill?</h3>
+          <p>Paste a GitHub URL or drop a folder above.</p>
         </div>
         <div class="closing-cta-actions">
           <a class="btn btn-primary" href="#intake-card">Scan a skill above</a>

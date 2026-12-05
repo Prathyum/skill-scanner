@@ -17,18 +17,18 @@
 
 ---
 
-Third-party agent skills (`SKILL.md`, `scripts/`, `hooks.json`, `.mcp.json`, `rules/`) inherit the same filesystem, shell, and credential access as your coding harness. One hidden Unicode tag block or pre-tool hook can steer tool calls before you see a diff.
+Agent skills (`SKILL.md`, `scripts/`, `hooks.json`, `.mcp.json`) inherit your coding harness's filesystem, shell, and credential access.
 
-`skill-scanner` unpacks folders, archives, and GitHub URLs inside isolated temporary storage without executing git hooks or installers. It checks prose, Python ASTs, shell commands, JavaScript, and harness configs using only the Python `3.13` standard library (`dependencies = []`), strips risky files with `install-safe`, and guards installed skills with 7-day SHA-256 receipts.
+`skill-scanner` inspects folders, archives, and GitHub URLs in isolation with zero execution (Python `3.13` stdlib only), strips risky files with `install-safe`, and guards installed skills with 7-day SHA-256 receipts.
 
 ## Try it online at prathyum.com/skill-scanner
 
 Paste any public GitHub skill URL or drop a local folder at **[prathyum.com/skill-scanner](https://prathyum.com/skill-scanner)** to inspect it in seconds:
 
-- **Decision-first dossier:** Risk gauge (`0-100`), interactive severity charts that filter findings on click, declared-vs-observed capability diffs, and collapsible findings sorted `CRITICAL` first.
-- **Selective cleaning & verified `.zip`:** Multi-skill repositories break down findings skill by skill. Pick only clean skills, strip repo-level hooks, stealth rules, `.mcp.json`, and risky sidecars, preview every kept and removed file, and download a re-scanned `.zip`.
-- **Portable exports:** Download Print/PDF summaries, escaped HTML reports, Markdown, SARIF `2.1.0`, or raw JSON.
-- **Zero retention & strict CSP:** Files stay in memory during scanning, nothing writes to server disk, the UI runs with strict Content-Security-Policy and zero `innerHTML`, and browser `sessionStorage` keeps your report across refreshes without cluttering the URL.
+- **Risk dossier:** Score (`0-100`), clickable severity filters, dynamic capability diffs, and `CRITICAL`-first findings.
+- **Selective `.zip` cleaning:** Pick clean skills from multi-skill repos, strip hooks/rules/binaries, preview diffs, and download a re-scanned `.zip`.
+- **Portable exports:** Print/PDF, HTML, Markdown, SARIF `2.1.0`, or raw JSON.
+- **In-memory & strict CSP:** Nothing writes to server disk, zero `innerHTML`, and clean URLs via `sessionStorage`.
 
 ## Quick start (CLI)
 
