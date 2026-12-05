@@ -1261,6 +1261,202 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(blocked_multi.status_code, 422)
         self.assertEqual(blocked_multi.json()["code"], "unsafe_skill")
 
+    def test_preview_digest_binds_sanitized_output_content_bytes(self) -> None:
+        files = [
+            ("files", ("SKILL.md", b"---\nname: alpha\ndescription: Clean skill.\n---\n\nAlpha notes v1.\n", "text/markdown")),
+            ("files", ("SKILL.md", b"---\nname: beta\ndescription: Clean beta.\n---\n\nBeta notes.\n", "text/markdown")),
+        ]
+        paths = ["repo/skills/alpha/SKILL.md", "repo/skills/beta/SKILL.md"]
+
+        preview_a = self.client.post(
+            "/api/sanitize/upload",
+            files=files,
+            data={"paths": paths, "skill_name": "skills/alpha", "dry_run": "true"},
+        )
+        self.assertEqual(preview_a.status_code, 200)
+        man_a = preview_a.json()
+        digest_a = man_a["preview_digest"]
+        out_sha_a = man_a["sanitized_output_sha256"]
+
+        # Identical bytes match preview_digest and return 200
+        dl_same = self.client.post(
+            "/api/sanitize/upload",
+            files=files,
+            data={
+                "paths": paths,
+                "skill_name": "skills/alpha",
+                "dry_run": "false",
+                "expected_preview_digest": digest_a,
+            },
+        )
+        self.assertEqual(dl_same.status_code, 200)
+
+        # Flip 1 byte in output while keeping filename, count, verdict (PASS), and score (0) identical
+        files_modified = [
+            ("files", ("SKILL.md", b"---\nname: alpha\ndescription: Clean skill.\n---\n\nAlpha notes v2.\n", "text/markdown")),
+            ("files", ("SKILL.md", b"---\nname: beta\ndescription: Clean beta.\n---\n\nBeta notes.\n", "text/markdown")),
+        ]
+        preview_b = self.client.post(
+            "/api/sanitize/upload",
+            files=files_modified,
+            data={"paths": paths, "skill_name": "skills/alpha", "dry_run": "true"},
+        )
+        self.assertEqual(preview_b.status_code, 200)
+        man_b = preview_b.json()
+        self.assertEqual(man_b["kept_files"], man_a["kept_files"])
+        self.assertEqual(man_b["post_scan_verdict"], man_a["post_scan_verdict"])
+        self.assertEqual(man_b["post_scan_score"], man_a["post_scan_score"])
+        self.assertNotEqual(man_b["sanitized_output_sha256"], out_sha_a)
+        self.assertNotEqual(man_b["preview_digest"], digest_a)
+
+        mismatch = self.client.post(
+            "/api/sanitize/upload",
+            files=files_modified,
+            data={
+                "paths": paths,
+                "skill_name": "skills/alpha",
+                "dry_run": "false",
+                "expected_preview_digest": digest_a,
+            },
+        )
+        self.assertEqual(mismatch.status_code, 409)
+        self.assertEqual(mismatch.json()["code"], "preview_mismatch")
+
+    def test_upload_admission_before_multipart_parsing_and_expired_slot_release(self) -> None:
+        from starlette.requests import Request as StarletteRequest
+
+        os.environ["SKILL_SCANNER_MAX_CONCURRENT_SCANS"] = "1"
+        scan_limiter.try_acquire()
+        try:
+            with (
+                mock.patch.object(
+                    StarletteRequest,
+                    "form",
+                    side_effect=AssertionError("multipart form parsing must not run when saturated"),
+                ),
+                mock.patch.object(
+                    web_index,
+                    "stage_uploads",
+                    side_effect=AssertionError("stage_uploads must not run when saturated"),
+                ),
+            ):
+                for path in ("/api/scan/upload", "/api/sanitize/upload"):
+                    with self.subTest(path=path):
+                        resp = self.client.post(
+                            path,
+                            files=[("files", ("SKILL.md", b"---\nname: x\ndescription: x\n---\n", "text/markdown"))],
+                            data={"paths": ["SKILL.md"]},
+                        )
+                        self.assertEqual(resp.status_code, 503)
+                        self.assertEqual(resp.json()["code"], "service_unavailable")
+        finally:
+            scan_limiter.release()
+
+        # Slow staging exceeding deadline returns 504 and releases capacity immediately
+        import asyncio
+
+        async def slow_stage(*args, **kwargs):
+            del args, kwargs
+            await asyncio.sleep(0.2)
+            raise AssertionError("should have timed out during staging")
+
+        with (
+            mock.patch.object(web_index, "SCAN_TIMEOUT_SECONDS", 0.05),
+            mock.patch.object(web_index, "stage_uploads", side_effect=slow_stage),
+        ):
+            stage_timeout = self.client.post(
+                "/api/scan/upload",
+                files=[("files", ("SKILL.md", b"---\nname: slow-stage\ndescription: x\n---\n", "text/markdown"))],
+                data={"paths": ["SKILL.md"]},
+            )
+        self.assertEqual(stage_timeout.status_code, 504)
+        self.assertEqual(stage_timeout.json()["code"], "scan_timeout")
+        self.assertEqual(scan_limiter.active_count, 0)
+
+        # Timed-out worker cannot retain concurrency slot while unwinding
+        target_seen: dict[str, Path] = {}
+        worker_started = threading.Event()
+        release_worker = threading.Event()
+        worker_finished = threading.Event()
+
+        def stuck_scan(target: str, **kwargs):
+            del kwargs
+            target_seen["path"] = Path(target)
+            worker_started.set()
+            release_worker.wait(timeout=3.0)
+            worker_finished.set()
+            return {"ok": True}
+
+        with (
+            mock.patch.object(web_index, "SCAN_TIMEOUT_SECONDS", 0.05),
+            mock.patch.object(web_index, "run_scan_sync", side_effect=stuck_scan),
+        ):
+            timed_out = self.client.post(
+                "/api/scan/upload",
+                files=[("files", ("SKILL.md", b"---\nname: stuck\ndescription: x\n---\n", "text/markdown"))],
+                data={"paths": ["SKILL.md"]},
+            )
+        self.assertEqual(timed_out.status_code, 504)
+        self.assertTrue(worker_started.wait(timeout=1.0))
+        self.assertEqual(scan_limiter.active_count, 0)
+
+        # Follow-up scan succeeds immediately even before stuck worker unwinds
+        os.environ["SKILL_SCANNER_TIMEOUT_SECONDS"] = "5.0"
+        follow_up = self.client.post("/api/scan/demo/clean")
+        self.assertEqual(follow_up.status_code, 200)
+
+        release_worker.set()
+        self.assertTrue(worker_finished.wait(timeout=3.0))
+        deadline_ev = threading.Event()
+        for _ in range(50):
+            if not target_seen["path"].exists():
+                break
+            deadline_ev.wait(0.02)
+        self.assertFalse(target_seen["path"].exists())
+        self.assertEqual(scan_limiter.active_count, 0)
+
+    def test_fetch_error_responses_redact_url_query_and_fragment(self) -> None:
+        def failing_opener(url: str, headers: dict[str, str], timeout: float) -> _FakeHTTPResponse:
+            del url, headers, timeout
+            return _FakeHTTPResponse(b"Not Found", status=404)
+
+        app.state.url_resolver = _public_dns_resolver
+        app.state.url_opener = failing_opener
+
+        secret_query_url = "https://github.com/owner/missing-repo/tree/main?token=harmless-query-marker#frag-marker"
+        for endpoint, payload in (
+            ("/api/scan/url", {"url": secret_query_url}),
+            ("/api/sanitize/url", {"url": secret_query_url, "dry_run": True}),
+        ):
+            with self.subTest(endpoint=endpoint):
+                resp = self.client.post(endpoint, json=payload)
+                self.assertEqual(resp.status_code, 422)
+                body = resp.json()
+                self.assertEqual(body["code"], "intake_error")
+                self.assertNotIn("harmless-query-marker", resp.text)
+                self.assertNotIn("frag-marker", resp.text)
+                self.assertIn("https://github.com/owner/missing-repo/tree/main", body["error"])
+
+        # SSRF / blocked IP and non-HTTPS failures must also omit query markers
+        def private_dns_resolver(host: str, port: int, type: int = 0):
+            del host, type
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port))]
+
+        app.state.url_resolver = private_dns_resolver
+        for endpoint in ("/api/scan/url", "/api/sanitize/url"):
+            resp = self.client.post(endpoint, json={"url": secret_query_url})
+            self.assertEqual(resp.status_code, 400)
+            self.assertNotIn("harmless-query-marker", resp.text)
+            self.assertNotIn("frag-marker", resp.text)
+
+        non_https = self.client.post(
+            "/api/scan/url",
+            json={"url": "http://example.com/skill.zip?token=harmless-query-marker#frag-marker"},
+        )
+        self.assertEqual(non_https.status_code, 400)
+        self.assertNotIn("harmless-query-marker", non_https.text)
+        self.assertNotIn("frag-marker", non_https.text)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -20,6 +20,7 @@ from skill_scanner.receipts import (
     approve_receipt,
     load_receipt,
     verify_bundle_receipt,
+    write_receipt,
 )
 from tests.helpers import make_bundle
 
@@ -505,6 +506,66 @@ class TestReceiptsAndPipeline(unittest.TestCase):
             assert final_b is not None
             self.assertTrue(final_b.user_approved)
             self.assertIsNotNone(final_b.approved_at)
+
+    def test_rescan_refreshes_receipt_expiry_without_extending_human_approval(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / "cache"
+            bundle = make_bundle(
+                Path(tmp) / "approval-ttl-bundle",
+                {
+                    "SKILL.md": "---\nname: approval-ttl\ndescription: Uses GITHUB_TOKEN.\n---\n",
+                    "scripts/fetch.py": "import os\nprint(os.getenv('GITHUB_TOKEN'))\n",
+                },
+            )
+            t0 = datetime(2026, 12, 1, 12, 0, 0, tzinfo=timezone.utc)
+            initial = scan_target(str(bundle), cache_dir=cache_dir, write_receipt_file=False)
+            initial.scanned_at = t0.strftime("%Y-%m-%dT%H:%M:%SZ")
+            write_receipt(initial, cache_dir=cache_dir, ttl_days=7, approval_ttl_days=7)
+
+            approved, code = approve_receipt(
+                str(bundle),
+                cache_dir=cache_dir,
+                now=t0,
+                approval_ttl_days=7,
+                is_tty=lambda: False,
+            )
+            self.assertEqual(code, 0)
+            self.assertTrue(approved.user_approved)
+            self.assertEqual(approved.approved_at, "2026-12-01T12:00:00Z")
+            self.assertEqual(approved.approval_expires_at, "2026-12-08T12:00:00Z")
+
+            # Rescan at T0 + 5d refreshes receipt expiry to T0 + 12d, keeping approval expiry at T0 + 7d
+            t5 = t0 + timedelta(days=5)
+            rescan_5 = scan_target(str(bundle), cache_dir=cache_dir, write_receipt_file=False)
+            rescan_5.scanned_at = t5.strftime("%Y-%m-%dT%H:%M:%SZ")
+            write_receipt(rescan_5, cache_dir=cache_dir, ttl_days=7, approval_ttl_days=7)
+
+            rec_5 = load_receipt(initial.bundle_sha256, cache_dir=cache_dir)
+            assert rec_5 is not None
+            self.assertTrue(rec_5.user_approved)
+            self.assertEqual(rec_5.expires_at, "2026-12-13T12:00:00Z")
+            self.assertEqual(rec_5.approval_expires_at, "2026-12-08T12:00:00Z")
+
+            # At T0 + 6d: receipt and approval are both valid -> verified
+            status_6, code_6, _ = verify_bundle_receipt(bundle, cache_dir=cache_dir, now=t0 + timedelta(days=6))
+            self.assertEqual((status_6, code_6), ("verified", 0))
+
+            # At T0 + 8d: receipt is unexpired (T0 + 12d), but human approval expired (T0 + 7d) -> unverified
+            status_8, code_8, rec_8 = verify_bundle_receipt(bundle, cache_dir=cache_dir, now=t0 + timedelta(days=8))
+            self.assertEqual((status_8, code_8), ("unverified", 10))
+            assert rec_8 is not None
+            self.assertEqual(rec_8.expires_at, "2026-12-13T12:00:00Z")
+
+            # Rescan after approval expiry refreshes scan expiry while dropping stale approval
+            rescan_8 = scan_target(str(bundle), cache_dir=cache_dir, write_receipt_file=False)
+            rescan_8.scanned_at = (t0 + timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            write_receipt(rescan_8, cache_dir=cache_dir, ttl_days=7, approval_ttl_days=7)
+            rec_after = load_receipt(initial.bundle_sha256, cache_dir=cache_dir)
+            assert rec_after is not None
+            self.assertFalse(rec_after.user_approved)
+            self.assertIsNone(rec_after.approved_at)
+            self.assertIsNone(rec_after.approval_expires_at)
+            self.assertEqual(rec_after.expires_at, "2026-12-16T12:00:00Z")
 
 
 if __name__ == "__main__":

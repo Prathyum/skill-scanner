@@ -804,6 +804,7 @@ def sanitize_staged_candidate(
                 "sanitized_files": sanitized_files,
                 "post_scan_verdict": str(post_report.verdict),
                 "post_scan_score": post_report.score,
+                "bundle_sha256": post_report.bundle_sha256,
             }
 
     # Check SKILL.md core refusal before creating any parent directories on disk

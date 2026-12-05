@@ -96,6 +96,39 @@ def check_deadline(deadline: float | None, stage: str = "") -> float | None:
     return remaining
 
 
+class _DeadlineResponseProxy:
+    """Wrap an HTTP response stream so reads enforce the cooperative worker deadline."""
+
+    def __init__(self, resp: object, deadline: float) -> None:
+        self._resp = resp
+        self._deadline = deadline
+
+    def read(self, amt: int | None = -1) -> bytes:
+        check_deadline(self._deadline, "remote read")
+        if amt is None:
+            return self._resp.read()  # type: ignore[attr-defined]
+        return self._resp.read(amt)  # type: ignore[attr-defined]
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._resp, name)
+
+    def __enter__(self) -> _DeadlineResponseProxy:
+        check_deadline(self._deadline, "remote read")
+        enter = getattr(self._resp, "__enter__", None)
+        if callable(enter):
+            enter()
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> object:
+        exit_fn = getattr(self._resp, "__exit__", None)
+        if callable(exit_fn):
+            return exit_fn(exc_type, exc_val, exc_tb)
+        close_fn = getattr(self._resp, "close", None)
+        if callable(close_fn):
+            close_fn()
+        return False
+
+
 def _wrap_deadline_opener(
     opener: Callable[[str, dict[str, str], float], object] | None,
     *,
@@ -111,7 +144,7 @@ def _wrap_deadline_opener(
             remaining = check_deadline(deadline, "remote fetch")
             assert remaining is not None
             effective = min(timeout, remaining) if timeout > 0 else remaining
-            return opener(url, headers, effective)
+            return _DeadlineResponseProxy(opener(url, headers, effective), deadline)
 
         return _wrapped
 
@@ -122,15 +155,47 @@ def _wrap_deadline_opener(
         assert remaining is not None
         effective = min(timeout, remaining) if timeout > 0 else remaining
         host, _port, validated_ip = _resolve_and_validate_remote_url(url, resolver=resolver)
-        return _default_opener(
+        resp = _default_opener(
             url,
             headers,
             effective,
             validated_ip=validated_ip,
             server_hostname=host,
         )
+        return _DeadlineResponseProxy(resp, deadline)
 
     return _default_with_deadline
+
+
+def _build_verified_zip_and_output_sha(
+    root_dir: Path,
+    *,
+    zip_prefix: str | None = None,
+) -> tuple[bytes, str]:
+    """Pack deterministic .zip from root_dir and compute content-bound SHA-256 over packed bytes."""
+    files = sorted(
+        (p.relative_to(root_dir).as_posix(), p)
+        for p in root_dir.rglob("*")
+        if p.is_file()
+    )
+    hasher = hashlib.sha256()
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for rel_posix, file_path in files:
+            raw_bytes = file_path.read_bytes()
+            file_sha = hashlib.sha256(raw_bytes).hexdigest()
+            hasher.update(rel_posix.encode("utf-8"))
+            hasher.update(b"\x00")
+            hasher.update(file_sha.encode("ascii"))
+            hasher.update(b"\n")
+            arc_name = f"{zip_prefix}/{rel_posix}" if zip_prefix else rel_posix
+            if not zip_prefix:
+                validate_skill_slug(rel_posix.split("/", 1)[0])
+            info = zipfile.ZipInfo(arc_name, date_time=(2026, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
+            zf.writestr(info, raw_bytes)
+    return buf.getvalue(), hasher.hexdigest()
 
 
 def _compute_preview_digest(
@@ -141,8 +206,9 @@ def _compute_preview_digest(
     kept_files: list[str],
     post_scan_verdict: str,
     post_scan_score: int,
+    sanitized_output_sha256: str,
 ) -> str:
-    """Compute deterministic SHA-256 hex digest binding previewed options and output."""
+    """Compute deterministic SHA-256 hex digest binding previewed options and sanitized output bytes."""
     payload = {
         "bundle_sha256": bundle_sha256,
         "included_skill_ids": list(included_skill_ids),
@@ -150,6 +216,7 @@ def _compute_preview_digest(
         "kept_files": sorted(kept_files),
         "post_scan_verdict": str(post_scan_verdict),
         "post_scan_score": int(post_scan_score),
+        "sanitized_output_sha256": str(sanitized_output_sha256),
     }
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
@@ -266,8 +333,10 @@ async def stage_uploads(
     *,
     max_bytes: int,
     max_files: int,
+    deadline: float | None = None,
 ) -> tuple[tempfile.TemporaryDirectory[str], Path, str]:
     """Stream uploaded files or archive safely into an isolated ephemeral directory."""
+    check_deadline(deadline, "upload staging")
     if not uploads:
         raise WebValidationError("No files uploaded.")
     if len(uploads) > max_files:
@@ -294,7 +363,11 @@ async def stage_uploads(
                     raise WebValidationError("Rejected invalid archive filename.")
                 total_bytes = 0
                 with out_archive.open("wb") as dst:
-                    while chunk := await uploads[0].read(_CHUNK_BYTES):
+                    while True:
+                        check_deadline(deadline, "upload staging")
+                        chunk = await uploads[0].read(_CHUNK_BYTES)
+                        if not chunk:
+                            break
                         total_bytes += len(chunk)
                         if total_bytes > max_bytes:
                             raise PayloadTooLargeError(
@@ -315,12 +388,17 @@ async def stage_uploads(
         total_bytes = 0
 
         for upload, rel_posix in zip(uploads, unwrapped_paths):
+            check_deadline(deadline, "upload staging")
             out_path = (bundle_dir / rel_posix).resolve()
             if not out_path.is_relative_to(bundle_dir):
                 raise WebValidationError(f"Path traversal rejected for upload: {rel_posix}")
             out_path.parent.mkdir(parents=True, exist_ok=True)
             with out_path.open("wb") as dst:
-                while chunk := await upload.read(_CHUNK_BYTES):
+                while True:
+                    check_deadline(deadline, "upload staging")
+                    chunk = await upload.read(_CHUNK_BYTES)
+                    if not chunk:
+                        break
                     total_bytes += len(chunk)
                     if total_bytes > max_bytes:
                         raise PayloadTooLargeError(
@@ -601,6 +679,7 @@ def _run_multi_sanitize(
         bundle_slug = f"{_derive_bundle_slug(display_source)}-clean-skills"
         post_verdict = str(assembled_report.verdict)
         post_score = int(assembled_report.score)
+        sanitized_output_sha256 = str(assembled_report.bundle_sha256 or "")
         sorted_kept = sorted(kept_files)
         included_skill_ids = [c["id"] for c in included_candidates]
         preview_digest = _compute_preview_digest(
@@ -610,6 +689,7 @@ def _run_multi_sanitize(
             kept_files=sorted_kept,
             post_scan_verdict=post_verdict,
             post_scan_score=post_score,
+            sanitized_output_sha256=sanitized_output_sha256,
         )
 
         cleaned_preview = (expected_preview_digest or "").strip().lower()
@@ -631,6 +711,7 @@ def _run_multi_sanitize(
             "skill_name": bundle_slug,
             "source": display_source,
             "bundle_sha256": inventory.bundle_sha256,
+            "sanitized_output_sha256": sanitized_output_sha256,
             "included_skills": included_skills,
             "included_skill_ids": included_skill_ids,
             "skipped_skills": skipped_skills,
@@ -651,17 +732,24 @@ def _run_multi_sanitize(
             return out_manifest, None
 
         check_deadline(deadline, "zip packaging")
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
-            for file_path in sorted(p for p in dest_root.rglob("*") if p.is_file()):
-                rel_posix = file_path.relative_to(dest_root).as_posix()
-                validate_skill_slug(rel_posix.split("/", 1)[0])
-                info = zipfile.ZipInfo(rel_posix, date_time=(2026, 1, 1, 0, 0, 0))
-                info.compress_type = zipfile.ZIP_DEFLATED
-                info.external_attr = 0o644 << 16
-                zf.writestr(info, file_path.read_bytes())
+        zip_bytes, packed_output_sha = _build_verified_zip_and_output_sha(dest_root)
+        if packed_output_sha != sanitized_output_sha256:
+            packed_preview = _compute_preview_digest(
+                bundle_sha256=inventory.bundle_sha256,
+                included_skill_ids=included_skill_ids,
+                allow_warn=allow_warn,
+                kept_files=sorted_kept,
+                post_scan_verdict=post_verdict,
+                post_scan_score=post_score,
+                sanitized_output_sha256=packed_output_sha,
+            )
+            raise PreviewMismatchError(
+                "Sanitized output changed before zip packaging. Please run a fresh preview.",
+                expected_preview_digest=cleaned_preview or preview_digest,
+                actual_preview_digest=packed_preview,
+            )
 
-        return out_manifest, buf.getvalue()
+        return out_manifest, zip_bytes
 
 
 def run_sanitize_sync(
@@ -739,6 +827,7 @@ def run_sanitize_sync(
             sorted_kept = sorted(str(p) for p in (sanitized_manifest.get("kept_files") or []))
             post_verdict = str(sanitized_manifest.get("post_scan_verdict") or "PASS")
             post_score = int(sanitized_manifest.get("post_scan_score") or 0)
+            sanitized_output_sha256 = str(manifest.get("bundle_sha256") or "")
             preview_digest = _compute_preview_digest(
                 bundle_sha256=inventory.bundle_sha256,
                 included_skill_ids=included_skill_ids,
@@ -746,7 +835,9 @@ def run_sanitize_sync(
                 kept_files=sorted_kept,
                 post_scan_verdict=post_verdict,
                 post_scan_score=post_score,
+                sanitized_output_sha256=sanitized_output_sha256,
             )
+            sanitized_manifest["sanitized_output_sha256"] = sanitized_output_sha256
             sanitized_manifest["included_skill_ids"] = included_skill_ids
             sanitized_manifest["preview_digest"] = preview_digest
 
@@ -767,16 +858,24 @@ def run_sanitize_sync(
 
             check_deadline(deadline, "zip packaging")
             slug = validate_skill_slug(str(sanitized_manifest.get("skill_name") or ""))
-            buf = io.BytesIO()
-            with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
-                for file_path in sorted(p for p in dest_dir.rglob("*") if p.is_file()):
-                    rel_posix = file_path.relative_to(dest_dir).as_posix()
-                    info = zipfile.ZipInfo(f"{slug}/{rel_posix}", date_time=(2026, 1, 1, 0, 0, 0))
-                    info.compress_type = zipfile.ZIP_DEFLATED
-                    info.external_attr = 0o644 << 16
-                    zf.writestr(info, file_path.read_bytes())
+            zip_bytes, packed_output_sha = _build_verified_zip_and_output_sha(dest_dir, zip_prefix=slug)
+            if sanitized_output_sha256 and packed_output_sha != sanitized_output_sha256:
+                packed_preview = _compute_preview_digest(
+                    bundle_sha256=inventory.bundle_sha256,
+                    included_skill_ids=included_skill_ids,
+                    allow_warn=allow_warn,
+                    kept_files=sorted_kept,
+                    post_scan_verdict=post_verdict,
+                    post_scan_score=post_score,
+                    sanitized_output_sha256=packed_output_sha,
+                )
+                raise PreviewMismatchError(
+                    "Sanitized output changed before zip packaging. Please run a fresh preview.",
+                    expected_preview_digest=cleaned_preview or preview_digest,
+                    actual_preview_digest=packed_preview,
+                )
 
-            return sanitized_manifest, buf.getvalue()
+            return sanitized_manifest, zip_bytes
 
 
 def _require_str(obj: dict[str, object], key: str, *, allow_empty: bool = False) -> str:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import re
 import socket
 import tempfile
 import threading
@@ -204,12 +205,43 @@ class RequestBodyLimitMiddleware:
                     await resp(scope, receive, send)
                     return
 
+        upload_admission_reserved = False
+        request_deadline: float | None = None
+        if method == "POST" and path in _UPLOAD_PATHS:
+            try:
+                scan_limiter.try_acquire()
+                upload_admission_reserved = True
+            except ConcurrencyLimitError as exc:
+                resp = _apply_response_headers(
+                    _error_response(
+                        503,
+                        error=str(exc),
+                        code="service_unavailable",
+                        headers={"Retry-After": str(exc.retry_after)},
+                    ),
+                    path,
+                )
+                await resp(scope, receive, send)
+                return
+            timeout_secs = get_scan_timeout_seconds(SCAN_TIMEOUT_SECONDS)
+            request_deadline = time.monotonic() + timeout_secs
+            state_bag = scope.setdefault("state", {})
+            state_bag["admission_reserved"] = True
+            state_bag["admission_handed_off"] = False
+            state_bag["request_deadline"] = request_deadline
+
         total_bytes = 0
         response_started = False
 
         async def limited_receive():
             nonlocal total_bytes
-            message = await receive()
+            if request_deadline is not None:
+                remaining = request_deadline - time.monotonic()
+                if remaining <= 0:
+                    raise asyncio.TimeoutError("Upload exceeded request deadline.")
+                message = await asyncio.wait_for(receive(), timeout=remaining)
+            else:
+                message = await receive()
             if message.get("type") == "http.request":
                 chunk = message.get("body") or b""
                 total_bytes += len(chunk)
@@ -233,6 +265,22 @@ class RequestBodyLimitMiddleware:
                 path,
             )
             await resp(scope, receive, send)
+        except asyncio.TimeoutError:
+            if response_started:
+                raise
+            timeout_secs = get_scan_timeout_seconds(SCAN_TIMEOUT_SECONDS)
+            resp = _apply_response_headers(
+                _error_response(
+                    504,
+                    error=f"Scan exceeded {timeout_secs:g}s execution limit.",
+                    code="scan_timeout",
+                ),
+                path,
+            )
+            await resp(scope, receive, send)
+        finally:
+            if upload_admission_reserved and not scope.get("state", {}).get("admission_handed_off"):
+                scan_limiter.release()
 
 
 def _error_response(
@@ -249,9 +297,16 @@ def _error_response(
     return JSONResponse(status_code=status_code, content=payload, headers=headers)
 
 
+_TEXT_URL_RE = re.compile(r"https?://[^\s'\"<>()]+")
+
+
+def _redact_urls_in_text(text: str) -> str:
+    return _TEXT_URL_RE.sub(lambda m: redact_source_url(m.group(0)), text)
+
+
 @app.exception_handler(WebValidationError)
 async def handle_validation_error(_request: Request, exc: WebValidationError) -> JSONResponse:
-    return _error_response(400, error=str(exc), code="validation_error")
+    return _error_response(400, error=_redact_urls_in_text(str(exc)), code="validation_error")
 
 
 @app.exception_handler(PayloadTooLargeError)
@@ -332,7 +387,7 @@ async def handle_sanitize_error(_request: Request, exc: SanitizeError) -> JSONRe
 
 @app.exception_handler(IntakeError)
 async def handle_intake_error(_request: Request, exc: IntakeError) -> JSONResponse:
-    msg = str(exc)
+    msg = _redact_urls_in_text(str(exc))
     is_client_url_issue = any(
         token in msg.lower()
         for token in ("ssrf guard", "non-https", "localhost", "blocked ip", "embedded credentials", "missing hostname")
@@ -374,6 +429,7 @@ async def _run_bounded(
     *args,
     tmp_dir: tempfile.TemporaryDirectory[str] | None = None,
     reserved: bool = False,
+    deadline: float | None = None,
     **kwargs,
 ):
     if not reserved:
@@ -385,45 +441,86 @@ async def _run_bounded(
             raise
 
     timeout_secs = get_scan_timeout_seconds(SCAN_TIMEOUT_SECONDS)
-    deadline = time.monotonic() + timeout_secs
+    effective_deadline = deadline if deadline is not None else (time.monotonic() + timeout_secs)
+    remaining = effective_deadline - time.monotonic()
+
+    state_lock = threading.Lock()
+    state = {"entered": False, "abandoned": False, "timed_out": False, "released": False}
+
+    def _release_once() -> None:
+        should_release = False
+        with state_lock:
+            if not state["released"]:
+                state["released"] = True
+                should_release = True
+        if should_release:
+            scan_limiter.release()
+
+    if remaining <= 0:
+        if tmp_dir is not None:
+            tmp_dir.cleanup()
+        _release_once()
+        raise asyncio.TimeoutError("Scan exceeded execution deadline before worker start.")
+
     call_kwargs = dict(kwargs)
     if "deadline" not in call_kwargs and _accepts_deadline(func):
-        call_kwargs["deadline"] = deadline
+        call_kwargs["deadline"] = effective_deadline
 
-    handoff_lock = threading.Lock()
-    handoff = {"entered": False, "abandoned": False}
+    loop = asyncio.get_running_loop()
+    result_future: asyncio.Future[object] = loop.create_future()
 
-    def _worker():
-        with handoff_lock:
-            if handoff["abandoned"]:
-                return None
-            handoff["entered"] = True
+    def _worker() -> None:
+        outcome = None
+        err: BaseException | None = None
+        with state_lock:
+            if state["abandoned"] or state["timed_out"]:
+                return
+            state["entered"] = True
         try:
-            return func(*args, **call_kwargs)
+            outcome = func(*args, **call_kwargs)
+        except BaseException as exc:
+            err = exc
         finally:
             try:
                 if tmp_dir is not None:
                     tmp_dir.cleanup()
             finally:
-                scan_limiter.release()
+                _release_once()
+
+        with state_lock:
+            timed_out = state["timed_out"]
+        if not timed_out and not loop.is_closed():
+            if err is not None:
+                loop.call_soon_threadsafe(lambda e=err: result_future.done() or result_future.set_exception(e))
+            else:
+                loop.call_soon_threadsafe(lambda r=outcome: result_future.done() or result_future.set_result(r))
+
+    thread = threading.Thread(target=_worker, daemon=True)
+    thread.start()
 
     try:
-        return await asyncio.wait_for(
-            asyncio.to_thread(_worker),
-            timeout=timeout_secs,
-        )
+        return await asyncio.wait_for(result_future, timeout=remaining)
+    except asyncio.TimeoutError:
+        cleanup_here = False
+        with state_lock:
+            state["timed_out"] = True
+            if not state["entered"]:
+                state["abandoned"] = True
+                cleanup_here = True
+        if cleanup_here and tmp_dir is not None:
+            tmp_dir.cleanup()
+        # Release concurrency capacity immediately on deadline expiry so an expired worker cannot pin a slot.
+        _release_once()
+        raise
     except BaseException:
         cleanup_here = False
-        with handoff_lock:
-            if not handoff["entered"]:
-                handoff["abandoned"] = True
+        with state_lock:
+            if not state["entered"]:
+                state["abandoned"] = True
                 cleanup_here = True
-        if cleanup_here:
-            try:
-                if tmp_dir is not None:
-                    tmp_dir.cleanup()
-            finally:
-                scan_limiter.release()
+        if cleanup_here and tmp_dir is not None:
+            tmp_dir.cleanup()
+        _release_once()
         raise
 
 
@@ -542,15 +639,30 @@ async def scan_upload(
     include_exports: bool = Query(default=False),
 ) -> JSONResponse:
     _enforce_rate_limit(request)
-    scan_limiter.try_acquire()
+    scope_state = request.scope.setdefault("state", {})
+    reserved_in_mw = bool(scope_state.get("admission_reserved"))
+    deadline = scope_state.get("request_deadline")
+    if deadline is None:
+        deadline = time.monotonic() + get_scan_timeout_seconds(SCAN_TIMEOUT_SECONDS)
+    if not reserved_in_mw:
+        scan_limiter.try_acquire()
+        scope_state["admission_reserved"] = True
     handed_off = False
     try:
-        tmp_dir, target_path, display_source = await stage_uploads(
-            files,
-            paths,
-            max_bytes=get_max_upload_bytes(),
-            max_files=MAX_UPLOAD_FILES,
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise asyncio.TimeoutError("Upload exceeded request deadline before staging.")
+        tmp_dir, target_path, display_source = await asyncio.wait_for(
+            stage_uploads(
+                files,
+                paths,
+                max_bytes=get_max_upload_bytes(),
+                max_files=MAX_UPLOAD_FILES,
+                deadline=deadline,
+            ),
+            timeout=remaining,
         )
+        scope_state["admission_handed_off"] = True
         handed_off = True
         result = await _run_bounded(
             run_scan_sync,
@@ -560,9 +672,10 @@ async def scan_upload(
             include_exports=include_exports,
             tmp_dir=tmp_dir,
             reserved=True,
+            deadline=deadline,
         )
     except BaseException:
-        if not handed_off:
+        if not handed_off and not reserved_in_mw:
             scan_limiter.release()
         raise
     return JSONResponse(status_code=200, content=result)
@@ -639,15 +752,30 @@ async def sanitize_upload(
     expected_preview_digest: str | None = Form(default=None),
 ) -> Response:
     _enforce_rate_limit(request)
-    scan_limiter.try_acquire()
+    scope_state = request.scope.setdefault("state", {})
+    reserved_in_mw = bool(scope_state.get("admission_reserved"))
+    deadline = scope_state.get("request_deadline")
+    if deadline is None:
+        deadline = time.monotonic() + get_scan_timeout_seconds(SCAN_TIMEOUT_SECONDS)
+    if not reserved_in_mw:
+        scan_limiter.try_acquire()
+        scope_state["admission_reserved"] = True
     handed_off = False
     try:
-        tmp_dir, target_path, display_source = await stage_uploads(
-            files,
-            paths,
-            max_bytes=get_max_upload_bytes(),
-            max_files=MAX_UPLOAD_FILES,
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise asyncio.TimeoutError("Upload exceeded request deadline before staging.")
+        tmp_dir, target_path, display_source = await asyncio.wait_for(
+            stage_uploads(
+                files,
+                paths,
+                max_bytes=get_max_upload_bytes(),
+                max_files=MAX_UPLOAD_FILES,
+                deadline=deadline,
+            ),
+            timeout=remaining,
         )
+        scope_state["admission_handed_off"] = True
         handed_off = True
         manifest, zip_bytes = await _run_bounded(
             run_sanitize_sync,
@@ -662,9 +790,10 @@ async def sanitize_upload(
             expected_preview_digest=_clean_opt_str(expected_preview_digest),
             tmp_dir=tmp_dir,
             reserved=True,
+            deadline=deadline,
         )
     except BaseException:
-        if not handed_off:
+        if not handed_off and not reserved_in_mw:
             scan_limiter.release()
         raise
     return _zip_or_manifest_response(manifest, zip_bytes)

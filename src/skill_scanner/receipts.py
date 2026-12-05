@@ -22,7 +22,7 @@ except ImportError:  # pragma: no cover - non-POSIX fallback
 from . import __version__
 from .intake import IntakeError, stage_target
 from .inventory import build_inventory
-from .models import POLICY_VERSION, Receipt, ScanReport, redact_source_url
+from .models import DEFAULT_APPROVAL_TTL_DAYS, POLICY_VERSION, Receipt, ScanReport, redact_source_url
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _PROCESS_LOCKS_GUARD = threading.Lock()
@@ -115,11 +115,34 @@ def _persist_receipt(receipt: Receipt, cache_dir: Path | None) -> Path:
     return path
 
 
+def _effective_approval_expiry(receipt: Receipt) -> datetime | None:
+    """Return the independent expiry timestamp for a human approval, if active."""
+    if not receipt.user_approved:
+        return None
+    if receipt.approval_expires_at:
+        try:
+            return _parse_iso_utc(receipt.approval_expires_at)
+        except ValueError:
+            return None
+    candidates: list[datetime] = []
+    try:
+        candidates.append(_parse_iso_utc(receipt.expires_at))
+    except ValueError:
+        pass
+    if receipt.approved_at:
+        try:
+            candidates.append(_parse_iso_utc(receipt.approved_at) + timedelta(days=DEFAULT_APPROVAL_TTL_DAYS))
+        except ValueError:
+            pass
+    return min(candidates) if candidates else None
+
+
 def write_receipt(
     report: ScanReport,
     *,
     cache_dir: Path | None = None,
     ttl_days: int = 7,
+    approval_ttl_days: int = DEFAULT_APPROVAL_TTL_DAYS,
     user_approved: bool = False,
     strict: bool = False,
 ) -> Path:
@@ -146,6 +169,9 @@ def write_receipt(
 
         effective_user_approved = user_approved
         effective_approved_at = _format_iso_utc(now) if user_approved else None
+        effective_approval_expires_at = (
+            _format_iso_utc(now + timedelta(days=approval_ttl_days)) if user_approved else None
+        )
         if (
             not effective_user_approved
             and existing_unexpired
@@ -154,8 +180,12 @@ def write_receipt(
             and existing.verdict == str(report.verdict)
             and (not strict or existing.strict)
         ):
-            effective_user_approved = True
-            effective_approved_at = existing.approved_at
+            existing_approval_exp = _effective_approval_expiry(existing)
+            if existing_approval_exp is not None and now <= existing_approval_exp:
+                # Preserve existing human approval without extending its independent expiry across rescans.
+                effective_user_approved = True
+                effective_approved_at = existing.approved_at
+                effective_approval_expires_at = _format_iso_utc(existing_approval_exp)
 
         expires = now + timedelta(days=ttl_days)
         receipt = Receipt(
@@ -172,6 +202,7 @@ def write_receipt(
             score=report.score,
             user_approved=effective_user_approved,
             approved_at=effective_approved_at,
+            approval_expires_at=effective_approval_expires_at,
         )
         return _persist_receipt(receipt, cache_dir)
 
@@ -239,7 +270,8 @@ def verify_bundle_receipt(
         return "unverified", 10, receipt
 
     if receipt.verdict == "BLOCK":
-        if receipt.user_approved:
+        approval_exp = _effective_approval_expiry(receipt)
+        if receipt.user_approved and approval_exp is not None and current_time <= approval_exp:
             return "verified", 0, receipt
         return "blocked", 20, receipt
 
@@ -247,14 +279,21 @@ def verify_bundle_receipt(
         return "verified", 0, receipt
 
     if receipt.verdict == "WARN":
-        if receipt.user_approved:
+        approval_exp = _effective_approval_expiry(receipt)
+        if receipt.user_approved and approval_exp is not None and current_time <= approval_exp:
             return "verified", 0, receipt
         return "unverified", 10, receipt
 
     return "unverified", 10, receipt
 
 
-def _save_approved_receipt(receipt: Receipt, cache_dir: Path | None) -> Receipt:
+def _save_approved_receipt(
+    receipt: Receipt,
+    cache_dir: Path | None,
+    *,
+    current_time: datetime,
+    approval_ttl_days: int = DEFAULT_APPROVAL_TTL_DAYS,
+) -> Receipt:
     updated = Receipt(
         schema_version=receipt.schema_version,
         bundle_sha256=receipt.bundle_sha256,
@@ -268,7 +307,8 @@ def _save_approved_receipt(receipt: Receipt, cache_dir: Path | None) -> Receipt:
         verdict=receipt.verdict,
         score=receipt.score,
         user_approved=True,
-        approved_at=_format_iso_utc(datetime.now(timezone.utc)),
+        approved_at=_format_iso_utc(current_time),
+        approval_expires_at=_format_iso_utc(current_time + timedelta(days=approval_ttl_days)),
     )
     _persist_receipt(updated, cache_dir)
     return updated
@@ -308,6 +348,7 @@ def approve_receipt(
     force_unsafe: bool = False,
     cache_dir: Path | None = None,
     now: datetime | None = None,
+    approval_ttl_days: int = DEFAULT_APPROVAL_TTL_DAYS,
     is_tty: Callable[[], bool] | None = None,
     prompt_fn: Callable[[str], str] | None = None,
 ) -> tuple[Receipt, int]:
@@ -344,9 +385,15 @@ def approve_receipt(
             return receipt, 0
 
         if receipt.verdict == "WARN":
-            if receipt.user_approved:
+            existing_approval_exp = _effective_approval_expiry(receipt)
+            if receipt.user_approved and existing_approval_exp is not None and current_time <= existing_approval_exp:
                 return receipt, 0
-            return _save_approved_receipt(receipt, cache_dir), 0
+            return _save_approved_receipt(
+                receipt,
+                cache_dir,
+                current_time=current_time,
+                approval_ttl_days=approval_ttl_days,
+            ), 0
 
         if receipt.verdict != "BLOCK":
             raise ApprovalDeniedError(f"Cannot approve receipt with verdict '{receipt.verdict}'.")
@@ -380,4 +427,9 @@ def approve_receipt(
             return latest, 0
         if latest.verdict not in {"WARN", "BLOCK"}:
             raise ApprovalDeniedError(f"Cannot approve receipt with verdict '{latest.verdict}'.")
-        return _save_approved_receipt(latest, cache_dir), 0
+        return _save_approved_receipt(
+            latest,
+            cache_dir,
+            current_time=current_time,
+            approval_ttl_days=approval_ttl_days,
+        ), 0

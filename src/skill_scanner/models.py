@@ -10,6 +10,7 @@ import re
 import urllib.parse
 
 POLICY_VERSION = "v1.1"
+DEFAULT_APPROVAL_TTL_DAYS = 7
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -334,6 +335,7 @@ class Receipt:
     score: int
     user_approved: bool = False
     approved_at: str | None = None
+    approval_expires_at: str | None = None
     policy_version: str = POLICY_VERSION
     complete: bool = True
     strict: bool = False
@@ -353,6 +355,7 @@ class Receipt:
             "score": self.score,
             "user_approved": self.user_approved,
             "approved_at": self.approved_at,
+            "approval_expires_at": self.approval_expires_at,
         }
 
     @classmethod
@@ -406,6 +409,11 @@ class Receipt:
         raw_approved_at = data.get("approved_at")
         approved_at = _validate_iso_utc(raw_approved_at, "approved_at") if raw_approved_at is not None else None
 
+        raw_approval_exp = data.get("approval_expires_at")
+        approval_expires_at = (
+            _validate_iso_utc(raw_approval_exp, "approval_expires_at") if raw_approval_exp is not None else None
+        )
+
         return cls(
             schema_version=schema_version,
             bundle_sha256=bundle_sha256,
@@ -417,6 +425,7 @@ class Receipt:
             score=score,
             user_approved=user_approved,
             approved_at=approved_at,
+            approval_expires_at=approval_expires_at,
             policy_version=policy_version.strip(),
             complete=complete,
             strict=strict_val,

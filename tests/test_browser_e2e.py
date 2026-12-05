@@ -166,6 +166,27 @@ class BrowserE2ETests(unittest.TestCase):
             prefix="acme-multi-repo-3333/",
         )
 
+        self.variant_one_tgz = _make_targz_bytes(
+            {
+                "SKILL.md": (
+                    "---\n"
+                    "name: variant-one\n"
+                    "description: First query-dependent variant.\n"
+                    "---\n\n# Variant One\n"
+                )
+            }
+        )
+        self.variant_two_tgz = _make_targz_bytes(
+            {
+                "SKILL.md": (
+                    "---\n"
+                    "name: variant-two\n"
+                    "description: Second query-dependent variant.\n"
+                    "---\n\n# Variant Two\n"
+                )
+            }
+        )
+
         def deterministic_opener(url: str, headers: dict[str, str], timeout: float) -> _FakeHTTPResponse:
             del headers, timeout
             if "acme/root-guide" in url:
@@ -174,6 +195,10 @@ class BrowserE2ETests(unittest.TestCase):
                 return _FakeHTTPResponse(self.warn_tgz)
             if "acme/multi-repo" in url:
                 return _FakeHTTPResponse(self.multi_tgz)
+            if "variant=one" in url:
+                return _FakeHTTPResponse(self.variant_one_tgz)
+            if "variant=two" in url:
+                return _FakeHTTPResponse(self.variant_two_tgz)
             raise AssertionError(f"Unexpected remote URL in E2E mock: {url}")
 
         app.state.url_resolver = _public_dns_resolver
@@ -321,7 +346,45 @@ class BrowserE2ETests(unittest.TestCase):
                 page.locator("#reupload-recover-btn").click()
                 self.assertEqual(page.locator("#tab-upload").get_attribute("aria-selected"), "true")
 
-            # 7. Mobile viewports 320px & 390px: compact header <= 80px, 0px overflow, readable capability rows (#30)
+            # 7. Same-path query-dependent deep links & refresh recovery (#33)
+            from urllib.parse import quote
+
+            q1_url = "https://assets.example/bundle.tar.gz?variant=one"
+            q2_url = "https://assets.example/bundle.tar.gz?variant=two"
+            with page.expect_response(lambda r: "/api/scan/url" in r.url and r.status == 200):
+                page.goto(f"{url}?url={quote(q1_url, safe='')}", wait_until="networkidle")
+            page.wait_for_function(
+                "() => (document.getElementById('report-title')?.textContent || '').includes('variant-one')"
+            )
+            self.assertNotIn("variant=one", page.locator("#meta-source").inner_text())
+            raw_session_1 = page.evaluate("sessionStorage.getItem('skill-scanner-session-v1') || ''")
+            self.assertNotIn("variant=one", raw_session_1)
+            with page.expect_response(lambda r: "/api/sanitize/url" in r.url and r.status == 200):
+                page.locator("#sanitize-preview-btn").click()
+
+            # Second query on the SAME path must NOT restore variant-one cache
+            with page.expect_response(lambda r: "/api/scan/url" in r.url and r.status == 200):
+                page.goto(f"{url}?url={quote(q2_url, safe='')}", wait_until="networkidle")
+            page.wait_for_function(
+                "() => (document.getElementById('report-title')?.textContent || '').includes('variant-two')"
+            )
+            raw_session_2 = page.evaluate("sessionStorage.getItem('skill-scanner-session-v1') || ''")
+            self.assertNotIn("variant=two", raw_session_2)
+
+            # Plain refresh keeps display-only dossier, strips fetchUrl, and prompts "Re-enter URL"
+            page.reload(wait_until="networkidle")
+            page.wait_for_function(
+                "() => (document.getElementById('report-title')?.textContent || '').includes('variant-two')"
+            )
+            page.locator("#reupload-recovery-bar").wait_for(state="visible")
+            self.assertEqual(page.locator("#reupload-recover-btn").inner_text().strip(), "Re-enter URL")
+            self.assertTrue(page.locator("#sanitize-preview-btn").is_disabled())
+            self.assertTrue(page.locator("#sanitize-download-btn").is_disabled())
+            page.locator("#reupload-recover-btn").click()
+            self.assertEqual(page.locator("#tab-url").get_attribute("aria-selected"), "true")
+            self.assertTrue(page.evaluate("document.activeElement && document.activeElement.id === 'url-input'"))
+
+            # 8. Mobile viewports 320px & 390px: compact header <= 80px, 0px overflow, readable capability rows (#30)
             for width in (320, 390):
                 page.set_viewport_size({"width": width, "height": 844})
                 page.wait_for_timeout(100)

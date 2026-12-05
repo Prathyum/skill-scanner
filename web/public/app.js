@@ -236,6 +236,38 @@
     return safeFilenameSlug(text);
   }
 
+  function computeInputKey(rawValue) {
+    const input = String(rawValue || "").trim();
+    const seeds = [0x811c9dc5, 0x9e3779b1, 0x85ebca6b, 0xc2b2ae35];
+    const primes = [0x01000193, 0x010001a9, 0x010001b5, 0x010001c1];
+    const parts = [];
+    for (let s = 0; s < seeds.length; s += 1) {
+      let h = seeds[s] >>> 0;
+      for (let i = 0; i < input.length; i += 1) {
+        h ^= input.charCodeAt(i);
+        h = Math.imul(h, primes[s]) >>> 0;
+      }
+      parts.push(h.toString(16).padStart(8, "0"));
+    }
+    return parts.join("");
+  }
+
+  function buildUrlInputDescriptor(rawUrl, strict) {
+    const fetchUrl = String(rawUrl || "").trim();
+    const redacted = redactUrlForStorage(fetchUrl);
+    const displayUrl = redacted || fetchUrl;
+    const hasUnpersistedQuery = Boolean(fetchUrl && redacted && redacted !== fetchUrl);
+    return {
+      mode: "url",
+      fetchUrl,
+      displayUrl,
+      url: displayUrl,
+      hasUnpersistedQuery,
+      inputKey: computeInputKey(fetchUrl),
+      strict: Boolean(strict),
+    };
+  }
+
   function redactUrlForStorage(rawUrl) {
     const trimmed = String(rawUrl || "").trim();
     if (!trimmed) {
@@ -450,12 +482,36 @@
     if (!state.lastScan || !state.lastInput) {
       return;
     }
-    const inputCopy = {
-      mode: state.lastInput.mode,
-      url: state.lastInput.url ? redactUrlForStorage(state.lastInput.url) : null,
-      demoId: state.lastInput.demoId || null,
-      strict: Boolean(state.lastInput.strict),
-    };
+    let inputCopy;
+    if (state.lastInput.mode === "url") {
+      const displayUrl =
+        state.lastInput.displayUrl ||
+        (state.lastInput.url ? redactUrlForStorage(state.lastInput.url) : null) ||
+        null;
+      const hasUnpersistedQuery = Boolean(
+        state.lastInput.hasUnpersistedQuery ||
+        (state.lastInput.fetchUrl && displayUrl && state.lastInput.fetchUrl !== displayUrl)
+      );
+      inputCopy = {
+        mode: "url",
+        url: hasUnpersistedQuery ? null : displayUrl,
+        displayUrl,
+        hasUnpersistedQuery,
+        inputKey: state.lastInput.inputKey || (displayUrl ? computeInputKey(displayUrl) : null),
+        demoId: null,
+        strict: Boolean(state.lastInput.strict),
+      };
+    } else {
+      inputCopy = {
+        mode: state.lastInput.mode,
+        url: null,
+        displayUrl: null,
+        hasUnpersistedQuery: false,
+        inputKey: null,
+        demoId: state.lastInput.demoId || null,
+        strict: Boolean(state.lastInput.strict),
+      };
+    }
     const minimizedScan = minimizeScanForSession(state.lastScan);
     if (!minimizedScan) {
       return;
@@ -508,33 +564,66 @@
     }
 
     let cachedUrlDirty = false;
-    if (cached && cached.lastInput && cached.lastInput.mode === "url" && cached.lastInput.url) {
-      const rawCachedUrl = cached.lastInput.url;
-      const redactedCachedUrl = redactUrlForStorage(rawCachedUrl);
-      if (redactedCachedUrl !== rawCachedUrl) {
-        cached.lastInput.url = redactedCachedUrl;
+    if (cached && cached.lastInput && cached.lastInput.mode === "url") {
+      const rawCachedUrl = cached.lastInput.displayUrl || cached.lastInput.url || "";
+      const redactedCachedUrl = rawCachedUrl ? redactUrlForStorage(rawCachedUrl) : null;
+      if (rawCachedUrl && redactedCachedUrl && redactedCachedUrl !== rawCachedUrl) {
+        cached.lastInput.displayUrl = redactedCachedUrl;
+        cached.lastInput.url = null;
+        cached.lastInput.hasUnpersistedQuery = true;
+        cached.lastInput.inputKey = cached.lastInput.inputKey || computeInputKey(rawCachedUrl);
         cachedUrlDirty = true;
+      } else if (redactedCachedUrl) {
+        cached.lastInput.displayUrl = cached.lastInput.displayUrl || redactedCachedUrl;
+        if (cached.lastInput.hasUnpersistedQuery) {
+          if (cached.lastInput.url !== null) {
+            cached.lastInput.url = null;
+            cachedUrlDirty = true;
+          }
+        } else {
+          cached.lastInput.url = redactedCachedUrl;
+        }
+        if (!cached.lastInput.inputKey) {
+          cached.lastInput.inputKey = computeInputKey(redactedCachedUrl);
+          cachedUrlDirty = true;
+        }
       }
     }
 
-    const redactedParamUrl = paramUrl ? redactUrlForStorage(paramUrl) : null;
+    const paramInput = paramUrl ? buildUrlInputDescriptor(paramUrl, paramStrict) : null;
     const canRestoreCache = Boolean(
       cached &&
       cached.lastScan &&
       cached.lastInput &&
       (
-        !paramUrl ||
+        !paramInput ||
         (cached.lastInput.mode === "url" &&
-          cached.lastInput.url &&
-          redactedParamUrl &&
-          cached.lastInput.url === redactedParamUrl &&
+          cached.lastInput.inputKey &&
+          cached.lastInput.inputKey === paramInput.inputKey &&
           Boolean(cached.lastInput.strict) === paramStrict)
       )
     );
 
     if (canRestoreCache) {
       state.lastScan = cached.lastScan;
-      state.lastInput = cached.lastInput;
+      if (cached.lastInput.mode === "url") {
+        const displayUrl = cached.lastInput.displayUrl || cached.lastInput.url || "";
+        const hasUnpersistedQuery = Boolean(cached.lastInput.hasUnpersistedQuery);
+        state.lastInput = {
+          ...cached.lastInput,
+          displayUrl,
+          url: hasUnpersistedQuery ? null : displayUrl,
+          fetchUrl: paramInput
+            ? paramInput.fetchUrl
+            : (hasUnpersistedQuery ? null : displayUrl || null),
+        };
+        if (displayUrl) {
+          els.urlInput.value = displayUrl;
+          els.urlStrict.checked = Boolean(cached.lastInput.strict);
+        }
+      } else {
+        state.lastInput = cached.lastInput;
+      }
       state.lastPreview = null;
       state.exportCache = {};
       state.browserSkippedCount = Number(cached.browserSkippedCount || 0);
@@ -543,10 +632,6 @@
       state.findingsScope = cached.findingsScope || null;
       state.findingsLimit = FINDINGS_PAGE_SIZE;
       state.selectedSkills = new Set(Array.isArray(cached.selectedSkills) ? cached.selectedSkills : []);
-      if (cached.lastInput.mode === "url" && cached.lastInput.url) {
-        els.urlInput.value = cached.lastInput.url;
-        els.urlStrict.checked = Boolean(cached.lastInput.strict);
-      }
       if (cachedUrlDirty) {
         saveSessionState();
       }
@@ -555,18 +640,18 @@
       return;
     }
 
-    if (paramUrl) {
+    if (paramInput) {
       switchSourceTab("url");
-      els.urlInput.value = paramUrl;
+      els.urlInput.value = paramInput.displayUrl || paramInput.fetchUrl;
       els.urlStrict.checked = paramStrict;
       executeScanRequest(
         `${API_BASE}/scan/url`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ url: paramUrl, strict: paramStrict }),
+          body: JSON.stringify({ url: paramInput.fetchUrl, strict: paramStrict }),
         },
-        { mode: "url", url: paramUrl, strict: paramStrict }
+        paramInput
       );
     }
   }
@@ -1218,12 +1303,33 @@
     }
   }
 
+  function isRestoredUrlWithoutFetchUrl() {
+    const input = state.lastInput;
+    if (!input || input.mode !== "url") {
+      return false;
+    }
+    return Boolean(input.hasUnpersistedQuery && !input.fetchUrl);
+  }
+
   function syncSelectionUi(detectedSkills) {
     const selectedCount = state.selectedSkills.size;
     const needsReupload = isRestoredUploadWithoutFiles();
+    const needsUrlReentry = isRestoredUrlWithoutFetchUrl();
+    const needsRecovery = needsReupload || needsUrlReentry;
     const hasSkills = Boolean(detectedSkills && detectedSkills.length > 0);
 
-    els.reuploadRecoveryBar.classList.toggle("is-hidden", !needsReupload || !hasSkills);
+    els.reuploadRecoveryBar.classList.toggle("is-hidden", !needsRecovery || !hasSkills);
+    if (needsRecovery && hasSkills) {
+      const recoveryText = els.reuploadRecoveryBar.querySelector(".reupload-recovery-text");
+      if (recoveryText) {
+        recoveryText.textContent = needsUrlReentry
+          ? "URL query parameters aren't saved across page refreshes. Re-enter the full URL above to build a clean .zip."
+          : "Local files aren't saved across page refreshes. Re-upload your folder or archive to build a clean .zip.";
+      }
+      if (els.reuploadRecoverBtn) {
+        els.reuploadRecoverBtn.textContent = needsUrlReentry ? "Re-enter URL" : "Re-upload files";
+      }
+    }
 
     if (!hasSkills) {
       els.sanitizePreviewBtn.disabled = true;
@@ -1235,8 +1341,8 @@
       els.jumpSanitizeBtn.textContent = selectedCount > 0
         ? `Clean ${selectedCount} skill${selectedCount === 1 ? "" : "s"} to .zip`
         : "Clean to .zip";
-      els.sanitizePreviewBtn.disabled = needsReupload || selectedCount === 0;
-      els.sanitizeDownloadBtn.disabled = needsReupload || selectedCount === 0;
+      els.sanitizePreviewBtn.disabled = needsRecovery || selectedCount === 0;
+      els.sanitizeDownloadBtn.disabled = needsRecovery || selectedCount === 0;
       els.sanitizePreviewBtn.textContent = "Preview .zip";
       els.sanitizeDownloadBtn.textContent = selectedCount > 0
         ? `Download ${selectedCount} (.zip)`
@@ -1248,8 +1354,8 @@
       }
     } else {
       els.jumpSanitizeBtn.textContent = "Clean to .zip";
-      els.sanitizePreviewBtn.disabled = needsReupload;
-      els.sanitizeDownloadBtn.disabled = needsReupload;
+      els.sanitizePreviewBtn.disabled = needsRecovery;
+      els.sanitizeDownloadBtn.disabled = needsRecovery;
       els.sanitizePreviewBtn.textContent = "Preview changes";
       els.sanitizeDownloadBtn.textContent = "Download clean .zip";
     }
@@ -1826,9 +1932,9 @@
       if (banner) {
         banner.remove();
       }
-      const needsReupload = isRestoredUploadWithoutFiles();
+      const needsRecovery = isRestoredUploadWithoutFiles() || isRestoredUrlWithoutFetchUrl();
       const detectedSkills = (state.lastScan && state.lastScan.summary && state.lastScan.summary.detected_skills) || [];
-      previewDownloadBtn.disabled = needsReupload || detectedSkills.length === 0;
+      previewDownloadBtn.disabled = needsRecovery || detectedSkills.length === 0;
     }
   }
 
@@ -1845,6 +1951,20 @@
         els.sanitizeAlertBody,
         "Re-upload required",
         "Re-upload the folder or archive to build a clean .zip after a page refresh."
+      );
+      return;
+    }
+    const activeFetchUrl =
+      input.mode === "url"
+        ? (input.fetchUrl || (input.hasUnpersistedQuery ? null : (input.url || input.displayUrl)))
+        : null;
+    if (input.mode === "url" && !activeFetchUrl) {
+      showError(
+        els.sanitizeAlert,
+        els.sanitizeAlertTitle,
+        els.sanitizeAlertBody,
+        "Full URL required",
+        "Re-enter the full URL (including query parameters) above to build a clean .zip after a page refresh."
       );
       return;
     }
@@ -1895,7 +2015,7 @@
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            url: input.url,
+            url: activeFetchUrl,
             skill_name: skillName,
             skill_names: skillNames,
             allow_warn: allowWarn,
@@ -2364,15 +2484,24 @@
     if (!input) {
       return;
     }
-    if (input.mode === "url" && input.url) {
+    if (input.mode === "url") {
+      const targetUrl = input.fetchUrl || (input.hasUnpersistedQuery ? null : (input.url || input.displayUrl));
+      if (!targetUrl) {
+        switchSourceTab("url");
+        els.intakeCard.scrollIntoView({ behavior: "smooth", block: "start" });
+        els.urlInput.focus({ preventScroll: true });
+        els.urlInput.select();
+        return;
+      }
+      const desc = buildUrlInputDescriptor(targetUrl, Boolean(input.strict));
       executeScanRequest(
         `${API_BASE}/scan/url`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ url: input.url, strict: Boolean(input.strict) }),
+          body: JSON.stringify({ url: desc.fetchUrl, strict: desc.strict }),
         },
-        { mode: "url", url: input.url, strict: Boolean(input.strict) }
+        desc
       );
       return;
     }
@@ -2526,14 +2655,15 @@
         return;
       }
       const strict = Boolean(els.urlStrict.checked);
+      const urlDescriptor = buildUrlInputDescriptor(url, strict);
       executeScanRequest(
         `${API_BASE}/scan/url`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ url, strict }),
+          body: JSON.stringify({ url: urlDescriptor.fetchUrl, strict }),
         },
-        { mode: "url", url, strict }
+        urlDescriptor
       );
     });
 
@@ -2553,14 +2683,15 @@
         switchSourceTab("url");
         els.urlInput.value = sampleUrl;
         const strict = Boolean(els.urlStrict.checked);
+        const sampleDescriptor = buildUrlInputDescriptor(sampleUrl, strict);
         executeScanRequest(
           `${API_BASE}/scan/url`,
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ url: sampleUrl, strict }),
+            body: JSON.stringify({ url: sampleDescriptor.fetchUrl, strict }),
           },
-          { mode: "url", url: sampleUrl, strict }
+          sampleDescriptor
         );
       });
     }
@@ -2717,6 +2848,13 @@
     });
 
     els.reuploadRecoverBtn.addEventListener("click", () => {
+      if (isRestoredUrlWithoutFetchUrl()) {
+        switchSourceTab("url");
+        els.intakeCard.scrollIntoView({ behavior: "smooth", block: "start" });
+        els.urlInput.focus({ preventScroll: true });
+        els.urlInput.select();
+        return;
+      }
       switchSourceTab("upload");
       els.intakeCard.scrollIntoView({ behavior: "smooth", block: "start" });
       els.dropzone.focus({ preventScroll: true });

@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from .models import Finding, Severity
+from .models import Finding, Severity, redact_source_url
 
 DEFAULT_MAX_DOWNLOAD_BYTES = 15 * 1024 * 1024
 DEFAULT_MAX_FILES = 500
@@ -383,9 +383,9 @@ def _default_opener(
     except urllib.error.HTTPError as exc:
         if exc.code in {301, 302, 303, 307, 308}:
             return exc
-        raise IntakeError(f"HTTP error {exc.code} fetching {url}") from exc
+        raise IntakeError(f"HTTP error {exc.code} fetching {redact_source_url(url)}") from exc
     except OSError as exc:
-        raise IntakeError(f"Network error fetching {url}: {exc}") from exc
+        raise IntakeError(f"Network error fetching {redact_source_url(url)}: {exc}") from exc
 
 
 def _read_bounded_stream(resp: object, max_bytes: int, url: str) -> bytes:
@@ -397,7 +397,7 @@ def _read_bounded_stream(resp: object, max_bytes: int, url: str) -> bytes:
             break
         total += len(chunk)
         if total > max_bytes:
-            raise IntakeError(f"Remote payload exceeded {max_bytes} byte limit for {url}")
+            raise IntakeError(f"Remote payload exceeded {max_bytes} byte limit for {redact_source_url(url)}")
         chunks.append(chunk)
     return b"".join(chunks)
 
@@ -446,14 +446,16 @@ def _fetch_https_bytes(
                 resp_headers = getattr(resp, "headers", {})
                 loc = resp_headers.get("Location") or resp_headers.get("location")
                 if not loc:
-                    raise IntakeError(f"Redirect ({status}) missing Location header from {current_url}")
+                    raise IntakeError(
+                        f"Redirect ({status}) missing Location header from {redact_source_url(current_url)}"
+                    )
                 current_url = urllib.parse.urljoin(current_url, loc)
                 continue
             if int(status) >= 400:
-                raise IntakeError(f"HTTP {status} fetching {current_url}")
+                raise IntakeError(f"HTTP {status} fetching {redact_source_url(current_url)}")
             return _read_bounded_stream(resp, max_bytes, current_url), current_url
 
-    raise IntakeError(f"Exceeded maximum redirects ({max_redirects}) fetching {url}")
+    raise IntakeError(f"Exceeded maximum redirects ({max_redirects}) fetching {redact_source_url(url)}")
 
 
 def _normalize_archive_relpath(raw_name: str) -> str | None:
@@ -1364,7 +1366,9 @@ def _stage_remote(
                 if tar_bytes is not None:
                     break
             if tar_bytes is None:
-                raise IntakeError(f"Failed to download GitHub archive for {url}: {last_err}")
+                raise IntakeError(
+                    f"Failed to download GitHub archive for {redact_source_url(url)}: {last_err}"
+                )
 
             extracted = _extract_targz_safe(
                 tar_bytes,
@@ -1376,7 +1380,9 @@ def _stage_remote(
                 max_ratio=max_ratio,
             )
             if extracted == 0:
-                raise IntakeError(f"No files matched GitHub target subpath '{gh.subpath or '.'}' in {url}")
+                raise IntakeError(
+                    f"No files matched GitHub target subpath '{gh.subpath or '.'}' in {redact_source_url(url)}"
+                )
         else:
             raw_url = url
             if gh is not None and gh.kind == "blob" and gh.ref:
