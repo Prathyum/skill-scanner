@@ -83,7 +83,7 @@ Findings: None
   </picture>
 </div>
 
-1. **Intake:** Validates HTTPS URLs with DNS and per-hop redirect SSRF guards (blocking loopback, private, and cloud metadata IPs). Enforces zip-slip and zip-bomb caps (`15 MB`, `500` files, `100:1` decompression ratio) and filters GitHub `/tree/<ref>/<subpath>` tarballs to the requested folder before inspecting entries, while rejecting any symlink, hardlink, or disguised binary inside the target bundle without running `git clone` or installers.
+1. **Intake:** Validates HTTPS URLs with DNS and per-hop redirect SSRF guards (blocking loopback, private, and cloud metadata IPs) and enforces zip-slip and zip-bomb caps (`15 MB`, `500` files, `100:1` decompression ratio). For GitHub `/tree/<ref>/<subpath>` tarballs, it filters to the requested folder first and rejects any symlink, hardlink, or disguised binary inside the target bundle without running `git clone` or installers.
 2. **Inventory:** Indexes every file across docs, code, hooks, MCP configs, and `.git/hooks/` into one deterministic `bundle_sha256`, skipping volatile git objects and `__pycache__`.
 3. **Static analyzers:** Inspects Markdown prose, Python AST (`ast.parse`), shell scripts, fenced shell blocks, JavaScript/TypeScript files, `package.json`, and harness configs offline with zero execution.
 4. **Capability diff:** Compares `SKILL.md` frontmatter against observed network hosts, env vars, hooks, and MCP servers (`CAP-01`), then generates a Unicode-stripped `review_brief`.
@@ -171,7 +171,7 @@ Override storage directories anytime via `SKILL_SCAN_CONFIG_DIR` (policy) and `S
   </picture>
 </div>
 
-- **L1 + L2 · v1 (shipped):** Static quarantine & AST core, multi-skill `install-safe` sanitizer, FastAPI + browser workbench, cross-harness adapters, and `PreToolUse` 7-day SHA-256 receipt gating (`SemanticReviewer` and `DynamicSandboxRunner` interfaces are ready).
+- **L1 + L2 · v1 (shipped):** Static quarantine & AST core, multi-skill `install-safe` sanitizer, FastAPI + web scanner, cross-harness adapters, and `PreToolUse` 7-day SHA-256 receipt gating (`SemanticReviewer` and `DynamicSandboxRunner` interfaces are ready).
 - **L3 · v2 (next):** Toolless `--llm` reviewer (Ollama / Gemini API) with invisible-character stripping, random nonce delimiters, and monotonic escalation.
 - **L4 · v3 (planned):** Ephemeral `--sandbox docker` container (`--network=none`, `--cap-drop=ALL`, decoy secrets) to catch runtime-only payloads.
 

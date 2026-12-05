@@ -5,14 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
   <meta name="description" content="Check AI agent skills, MCP configs, hooks, and GitHub bundles in memory before anything reads or runs them. Inspect findings, strip risks, and download a verified clean .zip.">
-  <title>skill-scanner | Scan agent skills safely</title>
+  <title>skill-scanner | Inspect AI agent skills before they run</title>
   <link rel="canonical" href="https://prathyum.com/skill-scanner">
-  <meta property="og:title" content="skill-scanner | Scan AI agent skills before they run">
+  <meta property="og:title" content="skill-scanner | Inspect AI agent skills before they run">
   <meta property="og:description" content="Quarantine-scan GitHub skill bundles, folders, and archives in memory. Catch prompt injection, hidden Unicode, hooks, and unsafe scripts before installing.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://prathyum.com/skill-scanner">
   <meta name="twitter:card" content="summary">
-  <meta name="twitter:title" content="skill-scanner | Scan AI agent skills safely">
+  <meta name="twitter:title" content="skill-scanner | Inspect AI agent skills before they run">
   <meta name="twitter:description" content="Audit agent skills for prompt injection, hidden Unicode, hooks, and unsafe scripts, then download a verified clean .zip.">
   <link rel="icon" href="/skill-scanner/favicon.svg?v=2" type="image/svg+xml">
   <link rel="stylesheet" href="/skill-scanner/styles.css?v=7">
@@ -24,7 +24,7 @@
   <header class="site-header">
     <div class="header-inner">
       <div class="header-brand-nav">
-        <a class="brand-wrap" href="/" aria-label="skill-scanner home">
+        <a class="brand-wrap" href="/skill-scanner" aria-label="skill-scanner home">
           <img class="brand-logo brand-logo-light" src="/skill-scanner/assets/logo-light.svg?v=2" alt="skill-scanner" width="180" height="30">
           <img class="brand-logo brand-logo-dark" src="/skill-scanner/assets/logo-dark.svg?v=2" alt="skill-scanner" width="180" height="30">
         </a>
@@ -329,7 +329,7 @@
             </div>
             <label class="checkbox-label">
               <input type="checkbox" id="sanitize-allow-warn">
-              <span>Include WARN files</span>
+              <span>Include files with warnings</span>
             </label>
           </div>
           <div class="sanitize-actions">
@@ -442,7 +442,7 @@
             <span class="how-step-num mono-text" aria-hidden="true">3</span>
             <h3>Strip &amp; re-verify</h3>
           </div>
-          <p>Strips unsafe repo hooks, rules files, binaries, and smuggling bytes, then re-scans every kept file before building your clean .zip.</p>
+          <p>Strips unsafe repo hooks, rules files, binaries, and hidden Unicode bytes, then re-scans every kept file before building your clean .zip.</p>
         </li>
       </ol>
       <div class="closing-cta-bar">
@@ -460,7 +460,7 @@
 
   <footer class="site-footer">
     <div class="footer-inner">
-      <span class="muted-label">skill-scanner · Zero-execution agent skill security workbench</span>
+      <span class="muted-label">skill-scanner · In-memory security scanner for AI agent skills</span>
       <div class="footer-links">
         <a href="#intake-card">Scanner</a>
         <a href="#how-it-works">How it works</a>
