@@ -22,6 +22,8 @@ import json
 import os
 import re
 import shlex
+import shutil
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -53,6 +55,7 @@ _INSTALL_PATTERNS = (
 )
 _SHELL_META_TOKENS = (";", "&&", "||", "|", "`", "$(", "\n", "\r", ">", "<", "\x00")
 _PYTHON_BIN_RE = re.compile(r"^python(?:\d+(?:\.\d+)*)?$", re.IGNORECASE)
+_MALFORMED_PAYLOAD_REASON = "Malformed PreToolUse hook event payload; review action manually."
 _UV_RUN_VALUE_FLAGS = {
     "--project",
     "--directory",
@@ -80,8 +83,87 @@ def _is_python_module_scanner(tokens: list[str]) -> bool:
     )
 
 
-def _is_recognized_scanner_command(cmd: str) -> bool:
-    """Return True only for direct, unchained invocations of skill-scan or skill_scanner.cli."""
+def _trusted_bin_set(policy: HookPolicy) -> set[Path]:
+    bins: set[Path] = set()
+    for p in policy.trusted_scanner_bins:
+        try:
+            bins.add(p.expanduser().resolve())
+        except OSError:
+            continue
+    return bins
+
+
+def _is_trusted_executable(
+    tok: str,
+    kind: Literal["skill-scan", "python", "uv"],
+    policy: HookPolicy,
+    cwd: Path | None,
+) -> bool:
+    trusted_bins = _trusted_bin_set(policy)
+    if "/" in tok or "\\" in tok:
+        cand = Path(tok).expanduser()
+        if not cand.is_absolute():
+            cand = (cwd if cwd is not None else Path.cwd()) / cand
+        try:
+            resolved = cand.resolve()
+        except OSError:
+            return False
+        return resolved in trusted_bins
+
+    if cwd is not None:
+        shadow = cwd / tok
+        try:
+            if shadow.exists() and shadow.resolve() not in trusted_bins:
+                return False
+        except OSError:
+            return False
+
+    if kind == "skill-scan":
+        if tok != "skill-scan":
+            return False
+        which_bin = shutil.which("skill-scan")
+        if which_bin is not None:
+            try:
+                return Path(which_bin).resolve() in trusted_bins
+            except OSError:
+                return False
+        return any(b.name == "skill-scan" for b in trusted_bins)
+
+    if kind == "python":
+        if not _PYTHON_BIN_RE.match(tok):
+            return False
+        which_py = shutil.which(tok)
+        if which_py is not None:
+            try:
+                return Path(which_py).resolve() in trusted_bins
+            except OSError:
+                return False
+        try:
+            return Path(sys.executable).resolve() in trusted_bins
+        except OSError:
+            return False
+
+    if kind == "uv":
+        if tok != "uv":
+            return False
+        which_uv = shutil.which("uv")
+        if which_uv is not None:
+            try:
+                return Path(which_uv).resolve() in trusted_bins
+            except OSError:
+                return False
+        return any(b.name == "uv" for b in trusted_bins)
+
+    return False
+
+
+def _is_recognized_scanner_command(
+    cmd: str,
+    policy: HookPolicy | None = None,
+    *,
+    cwd: Path | None = None,
+) -> bool:
+    """Return True only for direct, unchained invocations of trusted skill-scan binaries."""
     if not cmd or any(meta in cmd for meta in _SHELL_META_TOKENS):
         return False
 
@@ -95,13 +177,16 @@ def _is_recognized_scanner_command(cmd: str) -> bool:
     if any(tok == "&" or tok.endswith("&") for tok in tokens):
         return False
 
+    active_policy = policy if policy is not None else load_policy()
     exe_name = Path(tokens[0]).name
     if exe_name == "skill-scan":
-        return True
+        return _is_trusted_executable(tokens[0], "skill-scan", active_policy, cwd)
     if _is_python_module_scanner(tokens):
-        return True
+        return _is_trusted_executable(tokens[0], "python", active_policy, cwd)
 
     if exe_name == "uv" and len(tokens) >= 3 and tokens[1] == "run":
+        if not _is_trusted_executable(tokens[0], "uv", active_policy, cwd):
+            return False
         idx = 2
         while idx < len(tokens) and tokens[idx].startswith("-"):
             flag = tokens[idx]
@@ -114,7 +199,10 @@ def _is_recognized_scanner_command(cmd: str) -> bool:
         if idx >= len(tokens):
             return False
         rest = tokens[idx:]
-        return Path(rest[0]).name == "skill-scan" or _is_python_module_scanner(rest)
+        if Path(rest[0]).name == "skill-scan":
+            return _is_trusted_executable(rest[0], "skill-scan", active_policy, cwd)
+        if _is_python_module_scanner(rest):
+            return _is_trusted_executable(rest[0], "python", active_policy, cwd)
 
     return False
 
@@ -124,6 +212,7 @@ class HookPolicy:
     """Trusted paths policy defaulting to Antigravity built-ins only (Option B)."""
 
     trusted_paths: list[Path] = field(default_factory=list)
+    trusted_scanner_bins: list[Path] = field(default_factory=list)
 
 
 def default_config_dir() -> Path:
@@ -141,17 +230,49 @@ def load_policy(policy_path: Path | None = None, *, home_dir: Path | None = None
     """Load policy.json trusting built-in Antigravity customizations plus explicit entries."""
     home = (home_dir or Path.home()).resolve()
     trusted = [(home / ".gemini" / "antigravity" / "builtin").resolve()]
-    path = policy_path if policy_path is not None else default_policy_path()
-    if path.is_file():
+    trusted_bins: list[Path] = []
+
+    def _add_bin(candidate: Path) -> None:
         try:
+            resolved = candidate.expanduser().resolve()
+        except OSError:
+            return
+        if resolved not in trusted_bins:
+            trusted_bins.append(resolved)
+
+    repo_root = Path(__file__).resolve().parent.parent.parent
+    exe_path = Path(sys.executable)
+    exe_resolved = exe_path.resolve()
+    _add_bin(exe_resolved)
+    _add_bin(exe_resolved.parent / "skill-scan")
+    _add_bin(exe_path.parent / "skill-scan")
+    _add_bin(repo_root / ".venv" / "bin" / "skill-scan")
+    for bin_name in ("skill-scan", "uv", "python3", "python"):
+        located = shutil.which(bin_name)
+        if located:
+            _add_bin(Path(located))
+
+    path = policy_path if policy_path is not None else default_policy_path()
+    try:
+        if path.is_file():
             data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("trusted_scanner_bins"), list):
+                for item in data["trusted_scanner_bins"]:
+                    if isinstance(item, str) and item.strip():
+                        _add_bin(Path(item))
             if isinstance(data, dict) and isinstance(data.get("trusted_paths"), list):
                 for item in data["trusted_paths"]:
                     if isinstance(item, str) and item.strip():
-                        trusted.append(Path(item).expanduser().resolve())
-        except (OSError, json.JSONDecodeError):
-            pass
-    return HookPolicy(trusted_paths=trusted)
+                        resolved_tp = Path(item).expanduser().resolve()
+                        trusted.append(resolved_tp)
+                        if ".venv" in resolved_tp.parts and "bin" in resolved_tp.parts:
+                            if resolved_tp.name == "bin" and resolved_tp.parent.name == ".venv":
+                                _add_bin(resolved_tp / "skill-scan")
+                            else:
+                                _add_bin(resolved_tp)
+    except (OSError, json.JSONDecodeError):
+        pass
+    return HookPolicy(trusted_paths=trusted, trusted_scanner_bins=trusted_bins)
 
 
 def _format_decision(
@@ -301,6 +422,41 @@ def _check_roots_receipts(
     )
 
 
+def _validate_hook_payload(
+    payload: dict[str, object],
+    harness: Literal["antigravity", "claude-code"],
+) -> tuple[bool, str]:
+    """Verify PreToolUse hook event shape; fail closed on malformed payloads."""
+    if not isinstance(payload, dict):
+        return False, _MALFORMED_PAYLOAD_REASON
+
+    if "cwd" in payload and payload["cwd"] is not None and not isinstance(payload["cwd"], str):
+        return False, _MALFORMED_PAYLOAD_REASON
+
+    if harness == "antigravity":
+        tool_call = payload.get("toolCall")
+        if not isinstance(tool_call, dict):
+            return False, _MALFORMED_PAYLOAD_REASON
+        name = tool_call.get("name")
+        if not isinstance(name, str) or not name.strip():
+            return False, _MALFORMED_PAYLOAD_REASON
+        args = tool_call.get("args")
+        if not isinstance(args, dict):
+            return False, _MALFORMED_PAYLOAD_REASON
+        return True, ""
+
+    if harness == "claude-code":
+        name = payload.get("tool_name")
+        if not isinstance(name, str) or not name.strip():
+            return False, _MALFORMED_PAYLOAD_REASON
+        tool_input = payload.get("tool_input")
+        if not isinstance(tool_input, dict):
+            return False, _MALFORMED_PAYLOAD_REASON
+        return True, ""
+
+    return False, _MALFORMED_PAYLOAD_REASON
+
+
 def _extract_input(
     payload: dict[str, object],
     harness: Literal["antigravity", "claude-code"],
@@ -330,11 +486,19 @@ def evaluate_hook(
     home_dir: Path | None = None,
 ) -> dict[str, object]:
     """Evaluate a PreToolUse hook event without slowing down normal workspace work."""
+    valid, err_reason = _validate_hook_payload(payload, harness)
+    if not valid:
+        return _format_decision(harness, "force_ask", err_reason)
+
     home = (home_dir or Path.home()).resolve()
     policy = load_policy(policy_path, home_dir=home)
     tool_name, args, cwd = _extract_input(payload, harness)
 
     if tool_name in _FILE_TOOLS:
+        for key in ("file_path", "Path", "TargetFile", "AbsolutePath"):
+            val = args.get(key)
+            if val is not None and not isinstance(val, str):
+                return _format_decision(harness, "force_ask", _MALFORMED_PAYLOAD_REASON)
         raw_path = (
             args.get("file_path")
             or args.get("Path")
@@ -358,12 +522,16 @@ def evaluate_hook(
         return _format_decision(harness, decision, reason)
 
     if tool_name in _CMD_TOOLS:
+        for key in ("command", "CommandLine"):
+            val = args.get(key)
+            if val is not None and not isinstance(val, str):
+                return _format_decision(harness, "force_ask", _MALFORMED_PAYLOAD_REASON)
         raw_cmd = args.get("command") or args.get("CommandLine")
         if not isinstance(raw_cmd, str) or not raw_cmd.strip():
             return _format_decision(harness, "allow")
         cmd = raw_cmd.strip()
 
-        if _is_recognized_scanner_command(cmd):
+        if _is_recognized_scanner_command(cmd, policy=policy, cwd=cwd):
             return _format_decision(harness, "allow")
 
         try:

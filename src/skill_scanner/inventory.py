@@ -131,4 +131,6 @@ def build_inventory(staged: StagedBundle) -> BundleInventory:
         skill_body=skill_body,
         intake_findings=findings,
         truncated_files=staged.truncated_files,
+        intake_complete=staged.intake_complete and staged.truncated_files == 0,
+        skipped_entries=list(staged.skipped_entries),
     )

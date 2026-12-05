@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import io
 import json
 import re
 import socket
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 from typing import Callable
@@ -26,8 +28,9 @@ from skill_scanner.models import (
     ScanReport,
     Severity,
     Verdict,
+    redact_source_url,
 )
-from skill_scanner.pipeline import scan_target_detailed
+from skill_scanner.pipeline import scan_target, scan_target_detailed
 from skill_scanner.renderers import render_markdown, render_sarif
 from skill_scanner.sanitizer import (
     MultipleSkillsFoundError,
@@ -68,6 +71,90 @@ class ContentChangedError(Exception):
         self.actual_bundle_sha256 = actual_bundle_sha256
 
 
+class PreviewMismatchError(SanitizeError):
+    """Sanitized preview digest does not match expected preview (HTTP 409)."""
+
+    def __init__(
+        self,
+        message: str,
+        expected_preview_digest: str = "",
+        actual_preview_digest: str = "",
+    ) -> None:
+        super().__init__(message)
+        self.expected_preview_digest = expected_preview_digest
+        self.actual_preview_digest = actual_preview_digest
+
+
+def check_deadline(deadline: float | None, stage: str = "") -> float | None:
+    """Raise TimeoutError if cooperative worker deadline has expired; return remaining seconds."""
+    if deadline is None:
+        return None
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        msg = f"Scan exceeded deadline during {stage}." if stage else "Scan exceeded deadline."
+        raise TimeoutError(msg)
+    return remaining
+
+
+def _wrap_deadline_opener(
+    opener: Callable[[str, dict[str, str], float], object] | None,
+    *,
+    deadline: float | None,
+    resolver: Callable[..., list[object]] = socket.getaddrinfo,
+) -> Callable[[str, dict[str, str], float], object] | None:
+    """Wrap outbound URL opener to enforce remaining cooperative worker deadline."""
+    if deadline is None:
+        return opener
+    if opener is not None:
+
+        def _wrapped(url: str, headers: dict[str, str], timeout: float) -> object:
+            remaining = check_deadline(deadline, "remote fetch")
+            assert remaining is not None
+            effective = min(timeout, remaining) if timeout > 0 else remaining
+            return opener(url, headers, effective)
+
+        return _wrapped
+
+    from skill_scanner.intake import _default_opener, _resolve_and_validate_remote_url
+
+    def _default_with_deadline(url: str, headers: dict[str, str], timeout: float) -> object:
+        remaining = check_deadline(deadline, "remote fetch")
+        assert remaining is not None
+        effective = min(timeout, remaining) if timeout > 0 else remaining
+        host, _port, validated_ip = _resolve_and_validate_remote_url(url, resolver=resolver)
+        return _default_opener(
+            url,
+            headers,
+            effective,
+            validated_ip=validated_ip,
+            server_hostname=host,
+        )
+
+    return _default_with_deadline
+
+
+def _compute_preview_digest(
+    *,
+    bundle_sha256: str,
+    included_skill_ids: list[str],
+    allow_warn: bool,
+    kept_files: list[str],
+    post_scan_verdict: str,
+    post_scan_score: int,
+) -> str:
+    """Compute deterministic SHA-256 hex digest binding previewed options and output."""
+    payload = {
+        "bundle_sha256": bundle_sha256,
+        "included_skill_ids": list(included_skill_ids),
+        "allow_warn": bool(allow_warn),
+        "kept_files": sorted(kept_files),
+        "post_scan_verdict": str(post_scan_verdict),
+        "post_scan_score": int(post_scan_score),
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def safe_download_stem(skill_name: str | None) -> str:
     """Return a strictly safe ASCII filename stem for Content-Disposition."""
     cleaned = _DOWNLOAD_SLUG_RE.sub("-", (skill_name or "").strip()).strip(".-")
@@ -90,7 +177,7 @@ def build_scan_response(
     include_exports: bool = False,
 ) -> dict[str, object]:
     """Build sanitized JSON payload with telemetry summaries and optional exports."""
-    clean_report = dataclasses.replace(report, source=display_source, receipt_path=None)
+    clean_report = dataclasses.replace(report, source=redact_source_url(display_source), receipt_path=None)
 
     severity_counts: dict[str, int] = {str(sev): 0 for sev in Severity}
     category_counts: dict[str, int] = {}
@@ -263,18 +350,20 @@ def run_scan_sync(
     resolver: Callable[..., list[object]] = socket.getaddrinfo,
     opener: Callable[[str, dict[str, str], float], object] | None = None,
     duration_ms_fn: Callable[[], int] | None = None,
+    deadline: float | None = None,
 ) -> dict[str, object]:
     """Run synchronous quarantine scan without persisting receipts or server paths."""
-    import time
-
+    check_deadline(deadline, "pre-scan")
     started = time.monotonic()
+    bounded_opener = _wrap_deadline_opener(opener, deadline=deadline, resolver=resolver)
     report, files, detected_skills = scan_target_detailed(
         target,
         write_receipt_file=False,
         strict=strict,
         resolver=resolver,
-        opener=opener,
+        opener=bounded_opener,
     )
+    check_deadline(deadline, "post-scan")
     elapsed_ms = (
         duration_ms_fn()
         if duration_ms_fn is not None
@@ -406,7 +495,10 @@ def _run_multi_sanitize(
     skill_names: list[str] | None,
     allow_warn: bool,
     dry_run: bool,
+    expected_preview_digest: str | None = None,
+    deadline: float | None = None,
 ) -> tuple[dict[str, object], bytes | None]:
+    check_deadline(deadline, "multi-skill discovery")
     candidates = discover_skill_candidates_from_inventory(inventory)
     if not candidates:
         raise SkillNotFoundError(
@@ -425,12 +517,11 @@ def _run_multi_sanitize(
     selected_subpaths = [c["subpath"] for c in selected_candidates]
 
     included_skills: list[str] = []
+    included_candidates: list[dict[str, str]] = []
     skipped_skills: list[dict[str, str]] = []
     kept_files: list[str] = []
     stripped_items: list[dict[str, str]] = []
     sanitized_files: list[dict[str, object]] = []
-    verdicts: list[str] = []
-    scores: list[int] = []
 
     # Record repo-level harness/hook/rule files stripped outside selected skills
     repo_harness_names = {"hooks.json", "mcp_config.json", ".mcp.json", "plugin.json", "AGENTS.md", "GEMINI.md", "CLAUDE.md"}
@@ -455,6 +546,7 @@ def _run_multi_sanitize(
     with tempfile.TemporaryDirectory(prefix="skill-web-safe-multi-") as out_tmp:
         dest_root = Path(out_tmp).resolve()
         for cand in selected_candidates:
+            check_deadline(deadline, f"sanitizing {cand['id']}")
             folder_slug = validate_skill_slug(cand["slug"])
             skill_dest = dest_root / folder_slug
             try:
@@ -464,7 +556,7 @@ def _run_multi_sanitize(
                     candidate_id_or_name=cand["id"],
                     allow_warn=allow_warn,
                     dest_dir=skill_dest,
-                    dry_run=dry_run,
+                    dry_run=False,
                     force=True,
                     write_receipt_file=False,
                     source_display=display_source,
@@ -475,8 +567,7 @@ def _run_multi_sanitize(
 
             actual_slug = validate_skill_slug(str(manifest.get("skill_name") or folder_slug))
             included_skills.append(actual_slug)
-            verdicts.append(str(manifest.get("post_scan_verdict") or "PASS"))
-            scores.append(int(manifest.get("post_scan_score") or 0))
+            included_candidates.append(cand)
             for p in manifest.get("kept_files") or []:
                 kept_files.append(f"{actual_slug}/{p}")
             for item in manifest.get("stripped_items") or []:
@@ -498,9 +589,41 @@ def _run_multi_sanitize(
         if not included_skills:
             raise UnsafeSkillError("No clean skills could be extracted from this target.")
 
+        check_deadline(deadline, "assembled post-scan")
+        assembled_report = scan_target(str(dest_root), write_receipt_file=False)
+        allowed_verdicts = {Verdict.PASS, Verdict.WARN} if allow_warn else {Verdict.PASS}
+        if assembled_report.verdict not in allowed_verdicts:
+            reasons = "; ".join(f"{f.rule_id}: {f.message}" for f in assembled_report.findings[:3])
+            raise UnsafeSkillError(
+                f"Assembled clean bundle failed post-scan ({assembled_report.verdict}, score {assembled_report.score}): {reasons}"
+            )
+
         bundle_slug = f"{_derive_bundle_slug(display_source)}-clean-skills"
-        post_verdict = "WARN" if "WARN" in verdicts else "PASS"
-        post_score = max(scores) if scores else 0
+        post_verdict = str(assembled_report.verdict)
+        post_score = int(assembled_report.score)
+        sorted_kept = sorted(kept_files)
+        included_skill_ids = [c["id"] for c in included_candidates]
+        preview_digest = _compute_preview_digest(
+            bundle_sha256=inventory.bundle_sha256,
+            included_skill_ids=included_skill_ids,
+            allow_warn=allow_warn,
+            kept_files=sorted_kept,
+            post_scan_verdict=post_verdict,
+            post_scan_score=post_score,
+        )
+
+        cleaned_preview = (expected_preview_digest or "").strip().lower()
+        if cleaned_preview and preview_digest != cleaned_preview:
+            raise PreviewMismatchError(
+                (
+                    f"Sanitized preview digest mismatch "
+                    f"(expected {cleaned_preview[:12]}..., got {preview_digest[:12]}...). "
+                    "Please run a fresh preview."
+                ),
+                expected_preview_digest=cleaned_preview,
+                actual_preview_digest=preview_digest,
+            )
+
         out_manifest: dict[str, object] = {
             "status": "dry_run" if dry_run else "sanitized",
             "dry_run": dry_run,
@@ -509,13 +632,15 @@ def _run_multi_sanitize(
             "source": display_source,
             "bundle_sha256": inventory.bundle_sha256,
             "included_skills": included_skills,
+            "included_skill_ids": included_skill_ids,
             "skipped_skills": skipped_skills,
-            "kept_files": sorted(kept_files),
+            "kept_files": sorted_kept,
             "stripped_count": len(stripped_items),
             "stripped_items": stripped_items,
             "sanitized_files": sanitized_files,
             "post_scan_verdict": post_verdict,
             "post_scan_score": post_score,
+            "preview_digest": preview_digest,
         }
         if staged.resolved_source is not None:
             out_manifest["resolved_source"] = staged.resolved_source
@@ -525,6 +650,7 @@ def _run_multi_sanitize(
         if dry_run:
             return out_manifest, None
 
+        check_deadline(deadline, "zip packaging")
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
             for file_path in sorted(p for p in dest_root.rglob("*") if p.is_file()):
@@ -548,11 +674,16 @@ def run_sanitize_sync(
     dry_run: bool = False,
     expected_bundle_sha256: str | None = None,
     expected_resolved_source: str | None = None,
+    expected_preview_digest: str | None = None,
     resolver: Callable[..., list[object]] = socket.getaddrinfo,
     opener: Callable[[str, dict[str, str], float], object] | None = None,
+    deadline: float | None = None,
 ) -> tuple[dict[str, object], bytes | None]:
     """Run install-safe in ephemeral storage and optionally pack verified clean .zip."""
-    with stage_target(target, resolver=resolver, opener=opener) as staged:
+    check_deadline(deadline, "staging")
+    bounded_opener = _wrap_deadline_opener(opener, deadline=deadline, resolver=resolver)
+    with stage_target(target, resolver=resolver, opener=bounded_opener) as staged:
+        check_deadline(deadline, "inventory")
         inventory = build_inventory(staged)
         _verify_expected_binding(
             inventory,
@@ -570,8 +701,11 @@ def run_sanitize_sync(
                 skill_names=skill_names,
                 allow_warn=allow_warn,
                 dry_run=dry_run,
+                expected_preview_digest=expected_preview_digest,
+                deadline=deadline,
             )
 
+        check_deadline(deadline, "sanitization")
         with tempfile.TemporaryDirectory(prefix="skill-web-safe-") as out_tmp:
             dest_dir = Path(out_tmp).resolve() / "clean"
             manifest = sanitize_staged_candidate(
@@ -600,9 +734,38 @@ def run_sanitize_sync(
             if not dry_run:
                 sanitized_manifest["status"] = "sanitized"
 
+            selected_id = str(sanitized_manifest.get("selected_id") or sanitized_manifest.get("skill_name") or "")
+            included_skill_ids = [selected_id] if selected_id else []
+            sorted_kept = sorted(str(p) for p in (sanitized_manifest.get("kept_files") or []))
+            post_verdict = str(sanitized_manifest.get("post_scan_verdict") or "PASS")
+            post_score = int(sanitized_manifest.get("post_scan_score") or 0)
+            preview_digest = _compute_preview_digest(
+                bundle_sha256=inventory.bundle_sha256,
+                included_skill_ids=included_skill_ids,
+                allow_warn=allow_warn,
+                kept_files=sorted_kept,
+                post_scan_verdict=post_verdict,
+                post_scan_score=post_score,
+            )
+            sanitized_manifest["included_skill_ids"] = included_skill_ids
+            sanitized_manifest["preview_digest"] = preview_digest
+
+            cleaned_preview = (expected_preview_digest or "").strip().lower()
+            if cleaned_preview and preview_digest != cleaned_preview:
+                raise PreviewMismatchError(
+                    (
+                        f"Sanitized preview digest mismatch "
+                        f"(expected {cleaned_preview[:12]}..., got {preview_digest[:12]}...). "
+                        "Please run a fresh preview."
+                    ),
+                    expected_preview_digest=cleaned_preview,
+                    actual_preview_digest=preview_digest,
+                )
+
             if dry_run:
                 return sanitized_manifest, None
 
+            check_deadline(deadline, "zip packaging")
             slug = validate_skill_slug(str(sanitized_manifest.get("skill_name") or ""))
             buf = io.BytesIO()
             with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -670,7 +833,7 @@ def _scan_report_from_dict(data: object) -> ScanReport:
     if not isinstance(data, dict):
         raise WebValidationError("Export payload 'report' must be a JSON object.")
 
-    source = _require_str(data, "source")
+    source = redact_source_url(_require_str(data, "source"))
     bundle_sha256 = _require_str(data, "bundle_sha256", allow_empty=True)
     scanned_at = _require_str(data, "scanned_at", allow_empty=True)
     scanner_version = _require_str(data, "scanner_version")
@@ -807,6 +970,15 @@ def _scan_report_from_dict(data: object) -> ScanReport:
             audit_questions=list(raw_questions),
         )
 
+    raw_intake_complete = data.get("intake_complete", True)
+    if not isinstance(raw_intake_complete, bool):
+        raise WebValidationError("Report field 'intake_complete' must be a boolean.")
+    raw_skipped = data.get("skipped_entries", [])
+    if not isinstance(raw_skipped, list) or not all(isinstance(s, str) for s in raw_skipped):
+        raise WebValidationError("Report field 'skipped_entries' must be a list of strings.")
+
+    raw_resolved_source = _optional_str(data, "resolved_source")
+    resolved_source = redact_source_url(raw_resolved_source) if raw_resolved_source is not None else None
     return ScanReport(
         source=source,
         bundle_sha256=bundle_sha256,
@@ -822,9 +994,11 @@ def _scan_report_from_dict(data: object) -> ScanReport:
         review_brief=review_brief,
         file_count=file_count,
         truncated_files=raw_truncated,
+        intake_complete=raw_intake_complete,
+        skipped_entries=list(raw_skipped),
         receipt_path=None,
         error_message=_optional_str(data, "error_message"),
-        resolved_source=_optional_str(data, "resolved_source"),
+        resolved_source=resolved_source,
         resolved_ref=_optional_str(data, "resolved_ref"),
     )
 

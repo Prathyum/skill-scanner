@@ -170,6 +170,8 @@ class BundleInventory:
     skill_body: str = ""
     intake_findings: list[Finding] = field(default_factory=list)
     truncated_files: int = 0
+    intake_complete: bool = True
+    skipped_entries: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -286,6 +288,8 @@ class ScanReport:
     review_brief: ReviewBrief
     file_count: int
     truncated_files: int = 0
+    intake_complete: bool = True
+    skipped_entries: list[str] = field(default_factory=list)
     receipt_path: str | None = None
     error_message: str | None = None
     resolved_source: str | None = None
@@ -302,6 +306,8 @@ class ScanReport:
             "score": self.score,
             "file_count": self.file_count,
             "truncated_files": self.truncated_files,
+            "intake_complete": self.intake_complete,
+            "skipped_entries": list(self.skipped_entries),
             "receipt_path": self.receipt_path,
             "error_message": self.error_message,
             "resolved_source": self.resolved_source,

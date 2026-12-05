@@ -33,6 +33,7 @@
     browserSkippedCount: 0,
     lastInput: null,    // { mode: "url"|"demo"|"upload", url?: string, demoId?: string, strict: boolean, uploadEntries?: [], browserSkippedCount?: number }
     lastScan: null,     // { report, summary, exports? }
+    lastPreview: null,  // { previewDigest, expectedSha, candidateIds, skillName, allowWarn, multiSkillMode }
     exportCache: {},    // { [cacheKey]: { markdown?: string, sarif?: string } }
     activeSeverity: "ALL",
     activeSubTab: "files",
@@ -73,12 +74,15 @@
     intakeError: document.getElementById("intake-error"),
     intakeErrorTitle: document.getElementById("intake-error-title"),
     intakeErrorBody: document.getElementById("intake-error-body"),
+    intakeErrorActions: document.getElementById("intake-error-actions"),
+    intakeErrorEditBtn: document.getElementById("intake-error-edit-btn"),
     scanStatusAnnouncer: document.getElementById("scan-status-announcer"),
     dossier: document.getElementById("report-dossier"),
     verdictSheet: document.getElementById("verdict-sheet"),
     verdictStamp: document.getElementById("report-verdict-stamp"),
     exitBadge: document.getElementById("report-exit-badge"),
     strictBadge: document.getElementById("report-strict-badge"),
+    verdictReason: document.getElementById("verdict-reason"),
     reportTitle: document.getElementById("report-title"),
     reportPurpose: document.getElementById("report-purpose"),
     verdictScopeNote: document.getElementById("verdict-scope-note"),
@@ -94,6 +98,8 @@
     metaVersion: document.getElementById("meta-version"),
     coverageNote: document.getElementById("coverage-note"),
     exportMenu: document.getElementById("export-menu"),
+    exportMenuTrigger: document.getElementById("export-menu-trigger"),
+    exportDropdownList: document.getElementById("export-dropdown-list"),
     exportPrintBtn: document.getElementById("export-print-btn"),
     exportHtmlBtn: document.getElementById("export-html-btn"),
     exportMdBtn: document.getElementById("export-md-btn"),
@@ -221,9 +227,33 @@
     return lower.charAt(0).toUpperCase() + lower.slice(1);
   }
 
-  function safeSlug(text) {
+  function safeFilenameSlug(text) {
     const cleaned = String(text || "skill-scan").replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[.-]+|[.-]+$/g, "");
     return cleaned || "skill-scan";
+  }
+
+  function safeSlug(text) {
+    return safeFilenameSlug(text);
+  }
+
+  function redactUrlForStorage(rawUrl) {
+    const trimmed = String(rawUrl || "").trim();
+    if (!trimmed) {
+      return null;
+    }
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        return null;
+      }
+      parsed.username = "";
+      parsed.password = "";
+      parsed.search = "";
+      parsed.hash = "";
+      return parsed.toString();
+    } catch {
+      return null;
+    }
   }
 
   function escapeHtml(text) {
@@ -260,9 +290,16 @@
     }, 1400);
   }
 
-  function closeExportMenu() {
-    if (els.exportMenu) {
-      els.exportMenu.open = false;
+  function closeExportMenu(restoreFocus) {
+    if (!els.exportMenu) {
+      return;
+    }
+    els.exportMenu.open = false;
+    if (els.exportMenuTrigger) {
+      els.exportMenuTrigger.setAttribute("aria-expanded", "false");
+      if (restoreFocus) {
+        els.exportMenuTrigger.focus();
+      }
     }
   }
 
@@ -415,7 +452,7 @@
     }
     const inputCopy = {
       mode: state.lastInput.mode,
-      url: state.lastInput.url || null,
+      url: state.lastInput.url ? redactUrlForStorage(state.lastInput.url) : null,
       demoId: state.lastInput.demoId || null,
       strict: Boolean(state.lastInput.strict),
     };
@@ -470,6 +507,17 @@
       cached = null;
     }
 
+    let cachedUrlDirty = false;
+    if (cached && cached.lastInput && cached.lastInput.mode === "url" && cached.lastInput.url) {
+      const rawCachedUrl = cached.lastInput.url;
+      const redactedCachedUrl = redactUrlForStorage(rawCachedUrl);
+      if (redactedCachedUrl !== rawCachedUrl) {
+        cached.lastInput.url = redactedCachedUrl;
+        cachedUrlDirty = true;
+      }
+    }
+
+    const redactedParamUrl = paramUrl ? redactUrlForStorage(paramUrl) : null;
     const canRestoreCache = Boolean(
       cached &&
       cached.lastScan &&
@@ -477,7 +525,9 @@
       (
         !paramUrl ||
         (cached.lastInput.mode === "url" &&
-          cached.lastInput.url === paramUrl &&
+          cached.lastInput.url &&
+          redactedParamUrl &&
+          cached.lastInput.url === redactedParamUrl &&
           Boolean(cached.lastInput.strict) === paramStrict)
       )
     );
@@ -485,6 +535,7 @@
     if (canRestoreCache) {
       state.lastScan = cached.lastScan;
       state.lastInput = cached.lastInput;
+      state.lastPreview = null;
       state.exportCache = {};
       state.browserSkippedCount = Number(cached.browserSkippedCount || 0);
       state.activeSeverity = cached.activeSeverity || "ALL";
@@ -495,6 +546,9 @@
       if (cached.lastInput.mode === "url" && cached.lastInput.url) {
         els.urlInput.value = cached.lastInput.url;
         els.urlStrict.checked = Boolean(cached.lastInput.strict);
+      }
+      if (cachedUrlDirty) {
+        saveSessionState();
       }
       renderDossier(cached.lastScan, Boolean(cached.lastInput.strict), true);
       switchSubTab(state.activeSubTab);
@@ -544,12 +598,36 @@
     if (banner === els.sanitizeAlert && els.sanitizeAlertActions) {
       els.sanitizeAlertActions.classList.add("is-hidden");
     }
+    if (banner === els.intakeError) {
+      const onUrlTab = state.activeSourceTab === "url";
+      if (els.urlInput) {
+        if (onUrlTab) {
+          els.urlInput.setAttribute("aria-describedby", "intake-error-body");
+        } else {
+          els.urlInput.removeAttribute("aria-describedby");
+        }
+      }
+      if (els.intakeErrorActions) {
+        els.intakeErrorActions.classList.toggle("is-hidden", !onUrlTab);
+      }
+    }
     banner.classList.remove("is-hidden");
+    if (banner === els.intakeError && typeof banner.scrollIntoView === "function") {
+      banner.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
   }
 
   function hideError(banner) {
     if (banner === els.sanitizeAlert && els.sanitizeAlertActions) {
       els.sanitizeAlertActions.classList.add("is-hidden");
+    }
+    if (banner === els.intakeError) {
+      if (els.urlInput) {
+        els.urlInput.removeAttribute("aria-describedby");
+      }
+      if (els.intakeErrorActions) {
+        els.intakeErrorActions.classList.add("is-hidden");
+      }
     }
     banner.classList.add("is-hidden");
   }
@@ -789,6 +867,9 @@
       } else if (code === "content_changed") {
         title = "Source content changed";
         message = "Source content changed since this scan. Run a fresh scan before previewing or downloading.";
+      } else if (code === "preview_mismatch") {
+        title = "Preview out of date";
+        message = "Options or content changed since the last preview. Run Preview again or download with your current selection.";
       } else if (code === "multiple_skills") {
         title = "Multiple skills found";
         const availableText = formatAvailableSkills(data && data.available_skills);
@@ -820,6 +901,7 @@
     closeExportMenu();
     state.lastScan = null;
     state.lastInput = null;
+    state.lastPreview = null;
     state.exportCache = {};
     state.activeSeverity = "ALL";
     state.findingsQuery = "";
@@ -877,6 +959,7 @@
       const data = await resp.json();
       state.lastInput = inputDescriptor;
       state.lastScan = data;
+      state.lastPreview = null;
       state.exportCache = {};
       state.browserSkippedCount = Number(inputDescriptor.browserSkippedCount || 0);
       state.activeSeverity = "ALL";
@@ -912,7 +995,7 @@
     return filePath === subpath || filePath.startsWith(`${subpath}/`);
   }
 
-  function deriveRepoDisplayName(source) {
+  function deriveRepoBundleName(source) {
     const raw = String(source || "").trim();
     if (raw.includes("github.com/")) {
       const parts = raw.split("github.com/")[1].split("/").filter(Boolean);
@@ -921,9 +1004,48 @@
       }
     }
     if (raw.startsWith("upload:")) {
-      return raw.replace(/^upload:\s*/, "").split(/[ (/]/)[0] || "Bundle";
+      const afterPrefix = raw.replace(/^upload:\s*/, "").trim();
+      if (/^\d+\s+files?$/i.test(afterPrefix)) {
+        return "";
+      }
+      let tail = afterPrefix.split(/[ (/]/)[0] || "";
+      for (const suffix of [".tar.gz", ".tgz", ".zip"]) {
+        if (tail.toLowerCase().endsWith(suffix)) {
+          tail = tail.slice(0, -suffix.length);
+          break;
+        }
+      }
+      return tail;
     }
-    return "Skill bundle";
+    if (raw.startsWith("demo:")) {
+      return raw.replace(/^demo:\s*/, "").trim();
+    }
+    return "";
+  }
+
+  function deriveRepoDisplayName(source) {
+    return deriveRepoBundleName(source) || "Skill bundle";
+  }
+
+  function getReportExportSlug(report, summary) {
+    const detectedSkills = (summary && summary.detected_skills) || [];
+    if (detectedSkills.length > 1) {
+      return safeFilenameSlug(deriveRepoBundleName(report && report.source) || "skill-scan");
+    }
+    if (detectedSkills.length === 1) {
+      const single = detectedSkills[0];
+      const singleName =
+        (single && single.slug) ||
+        (report && report.review_brief && report.review_brief.skill_name) ||
+        (report && report.declared_capabilities && report.declared_capabilities.name) ||
+        deriveRepoBundleName(report && report.source);
+      return safeFilenameSlug(singleName || "skill-scan");
+    }
+    const fallbackName =
+      (report && report.review_brief && report.review_brief.skill_name) ||
+      (report && report.declared_capabilities && report.declared_capabilities.name) ||
+      deriveRepoBundleName(report && report.source);
+    return safeFilenameSlug(fallbackName || "skill-scan");
   }
 
   function formatNameList(names) {
@@ -936,21 +1058,42 @@
     return `${names.slice(0, 3).join(", ")} +${names.length - 3} more`;
   }
 
-  function renderDossier(payload, isStrict, preserveSelection) {
-    const report = payload.report;
-    const summary = payload.summary;
+  function renderVerdictSheet(report, summary, isStrict) {
     const verdict = String(report.verdict || "PASS");
     const verdictSlug = verdict.toLowerCase();
-    const detectedSkills = summary.detected_skills || [];
-    const repoLevelCount = Number(summary.repo_level_finding_count || 0);
-
-    els.dossier.classList.remove("is-hidden");
+    const score = Number(report.score || 0);
+    const detectedSkills = (summary && summary.detected_skills) || [];
+    const repoLevelCount = Number((summary && summary.repo_level_finding_count) || 0);
+    const hasCritical = (report.findings || []).some((f) => f.severity === "CRITICAL");
 
     els.verdictSheet.className = `verdict-sheet is-${verdictSlug}`;
-    els.verdictStamp.textContent = verdict;
+    els.verdictStamp.textContent = `FINAL VERDICT: ${verdict}`;
     els.verdictStamp.className = `verdict-stamp is-${verdictSlug}`;
     els.exitBadge.textContent = `Exit ${report.exit_code}`;
     els.strictBadge.classList.toggle("is-hidden", !isStrict);
+
+    let reasonText = "";
+    if (verdict === "BLOCK") {
+      if (score < 70) {
+        if (hasCritical) {
+          reasonText = "Escalated to BLOCK because a CRITICAL finding overrides the numeric score band (score < 70).";
+        } else if (isStrict) {
+          reasonText = "Escalated to BLOCK because Strict mode blocks any warning-level findings (score 20–69).";
+        } else {
+          reasonText = "Escalated to BLOCK because a CRITICAL finding overrides the numeric score band (score < 70).";
+        }
+      } else {
+        reasonText = "Blocked because cumulative risk score reached 70 or higher.";
+      }
+    } else if (verdict === "WARN") {
+      reasonText = score < 20
+        ? "Review recommended because HIGH or MEDIUM findings require inspection (score < 20)."
+        : "Review recommended because cumulative risk score is in the warning band (20–69).";
+    }
+    if (els.verdictReason) {
+      els.verdictReason.textContent = reasonText;
+      els.verdictReason.classList.toggle("is-hidden", !reasonText);
+    }
 
     if (detectedSkills.length > 1) {
       const bundleName = deriveRepoDisplayName(report.source);
@@ -975,10 +1118,19 @@
     }
     els.verdictScopeNote.classList.toggle("is-hidden", verdict !== "PASS");
 
-    const score = Number(report.score || 0);
     els.scoreValue.textContent = String(score);
     els.gaugeNeedle.style.left = `${Math.max(0, Math.min(100, score))}%`;
-    els.riskGauge.setAttribute("aria-label", `Risk score ${score} out of 100 (${verdict})`);
+    els.riskGauge.setAttribute("aria-label", `Weighted risk score ${score} out of 100 (${verdict})`);
+  }
+
+  function renderDossier(payload, isStrict, preserveSelection) {
+    const report = payload.report;
+    const summary = payload.summary;
+    const detectedSkills = summary.detected_skills || [];
+    const repoLevelCount = Number(summary.repo_level_finding_count || 0);
+
+    els.dossier.classList.remove("is-hidden");
+    renderVerdictSheet(report, summary, isStrict);
 
     els.metaSource.textContent = report.source;
     els.metaSource.title = report.resolved_source || report.source || "";
@@ -1165,6 +1317,7 @@
         }
         card.classList.toggle("is-selected", checkbox.checked);
         syncSelectionUi(detectedSkills);
+        syncPreviewStaleState();
         saveSessionState();
       });
       label.appendChild(checkbox);
@@ -1278,10 +1431,17 @@
         mismatches += 1;
       }
       const tr = el("tr");
-      tr.appendChild(el("td", "", row.dimension));
-      tr.appendChild(el("td", "mono-text cap-val", row.declared));
-      tr.appendChild(el("td", "mono-text cap-val", row.observed));
+      const dimTd = el("td", "", row.dimension);
+      dimTd.setAttribute("data-label", "Check");
+      tr.appendChild(dimTd);
+      const declTd = el("td", "mono-text cap-val", row.declared);
+      declTd.setAttribute("data-label", "Claimed");
+      tr.appendChild(declTd);
+      const obsTd = el("td", "mono-text cap-val", row.observed);
+      obsTd.setAttribute("data-label", "Observed");
+      tr.appendChild(obsTd);
       const statusTd = el("td");
+      statusTd.setAttribute("data-label", "Result");
       statusTd.appendChild(el("span", `status-badge status-${row.status}`, formatStatusLabel(row.status)));
       tr.appendChild(statusTd);
       els.capDiffTbody.appendChild(tr);
@@ -1402,7 +1562,7 @@
       const cleanCard = el("div", "clean-state-card");
       cleanCard.appendChild(el("strong", "", "No issues found"));
       cleanCard.appendChild(
-        el("p", "", `Scanned ${report.file_count} file${report.file_count === 1 ? "" : "s"} in memory. No prompt injection, hidden scripts, secret leaks, or hook tampering turned up.`)
+        el("p", "", `Statically scanned ${report.file_count} file${report.file_count === 1 ? "" : "s"} without executing code. No prompt injection, hidden scripts, secret leaks, or hook tampering turned up.`)
       );
       els.findingsContainer.appendChild(cleanCard);
       syncFindingsToggleAllBtn();
@@ -1553,6 +1713,7 @@
   function configureSanitizePanel(detectedSkills) {
     clearChildren(els.sanitizeSkillSelect);
     hideError(els.sanitizeAlert);
+    state.lastPreview = null;
     els.sanitizeResult.classList.add("is-hidden");
     clearChildren(els.sanitizeResult);
 
@@ -1587,7 +1748,91 @@
     syncSelectionUi(detectedSkills);
   }
 
-  async function runSanitizeRequest(dryRun, overrideSkillNames) {
+  function getCurrentSanitizeOptions(overrideSkillNames) {
+    const selectVal = els.sanitizeSkillSelect.value || "";
+    const allowWarn = Boolean(els.sanitizeAllowWarn.checked);
+    const expectedSha = (state.lastScan && state.lastScan.report && state.lastScan.report.bundle_sha256) || null;
+    if (Array.isArray(overrideSkillNames)) {
+      return {
+        expectedSha,
+        candidateIds: [...overrideSkillNames].map(String).sort(),
+        skillName: null,
+        allowWarn,
+        multiSkillMode: true,
+      };
+    }
+    const isSelectedMode = selectVal === "__selected__";
+    const candidateIds = isSelectedMode
+      ? Array.from(state.selectedSkills).map(String).sort()
+      : (selectVal ? [selectVal] : []);
+    return {
+      expectedSha,
+      candidateIds,
+      skillName: isSelectedMode ? null : (selectVal || null),
+      allowWarn,
+      multiSkillMode: isSelectedMode,
+    };
+  }
+
+  function arraysEqual(a, b) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) {
+      return false;
+    }
+    for (let i = 0; i < a.length; i += 1) {
+      if (a[i] !== b[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function isPreviewStale() {
+    if (!state.lastPreview) {
+      return false;
+    }
+    const current = getCurrentSanitizeOptions();
+    return (
+      current.expectedSha !== state.lastPreview.expectedSha ||
+      current.allowWarn !== state.lastPreview.allowWarn ||
+      current.multiSkillMode !== state.lastPreview.multiSkillMode ||
+      current.skillName !== state.lastPreview.skillName ||
+      !arraysEqual(current.candidateIds, state.lastPreview.candidateIds)
+    );
+  }
+
+  function syncPreviewStaleState() {
+    if (!els.sanitizeResult || els.sanitizeResult.classList.contains("is-hidden")) {
+      return;
+    }
+    const previewDownloadBtn = document.getElementById("preview-download-btn");
+    if (!previewDownloadBtn || !state.lastPreview) {
+      return;
+    }
+    const stale = isPreviewStale();
+    let banner = document.getElementById("preview-stale-banner");
+    if (stale) {
+      if (!banner) {
+        banner = el(
+          "div",
+          "preview-stale-banner",
+          "Preview is out of date — selection or warning policy changed. Click Preview again to update before downloading from this preview."
+        );
+        banner.id = "preview-stale-banner";
+        banner.setAttribute("role", "status");
+        els.sanitizeResult.insertBefore(banner, els.sanitizeResult.firstChild);
+      }
+      previewDownloadBtn.disabled = true;
+    } else {
+      if (banner) {
+        banner.remove();
+      }
+      const needsReupload = isRestoredUploadWithoutFiles();
+      const detectedSkills = (state.lastScan && state.lastScan.summary && state.lastScan.summary.detected_skills) || [];
+      previewDownloadBtn.disabled = needsReupload || detectedSkills.length === 0;
+    }
+  }
+
+  async function runSanitizeRequest(dryRun, overrideSkillNames, previewOptions) {
     const input = state.lastInput;
     if (!input) {
       return;
@@ -1605,10 +1850,12 @@
     }
     const selectVal = els.sanitizeSkillSelect.value || null;
     let skillNames = overrideSkillNames || null;
-    let skillName = selectVal === "__selected__" ? null : selectVal;
+    let skillName = (previewOptions && previewOptions.skillName !== undefined)
+      ? previewOptions.skillName
+      : (selectVal === "__selected__" ? null : selectVal);
     if (skillNames) {
       skillName = null;
-    } else if (selectVal === "__selected__") {
+    } else if (selectVal === "__selected__" && !(previewOptions && previewOptions.skillName)) {
       skillNames = Array.from(state.selectedSkills);
     }
     if (skillNames && skillNames.length === 0) {
@@ -1622,8 +1869,14 @@
       return;
     }
 
-    const allowWarn = Boolean(els.sanitizeAllowWarn.checked);
+    const allowWarn = (previewOptions && previewOptions.allowWarn !== undefined)
+      ? Boolean(previewOptions.allowWarn)
+      : Boolean(els.sanitizeAllowWarn.checked);
     const expectedSha = state.lastScan && state.lastScan.report && state.lastScan.report.bundle_sha256;
+    const expectedPreviewDigest = (!dryRun && previewOptions && previewOptions.previewDigest)
+      ? String(previewOptions.previewDigest)
+      : null;
+    const requestedOpts = dryRun ? getCurrentSanitizeOptions(overrideSkillNames) : null;
 
     els.sanitizePreviewBtn.disabled = true;
     els.sanitizeDownloadBtn.disabled = true;
@@ -1648,6 +1901,7 @@
             allow_warn: allowWarn,
             dry_run: dryRun,
             expected_bundle_sha256: expectedSha || undefined,
+            expected_preview_digest: expectedPreviewDigest || undefined,
           }),
         });
       } else if (input.mode === "demo") {
@@ -1660,6 +1914,7 @@
             allow_warn: allowWarn,
             dry_run: dryRun,
             expected_bundle_sha256: expectedSha || undefined,
+            expected_preview_digest: expectedPreviewDigest || undefined,
           }),
         });
       } else {
@@ -1669,6 +1924,7 @@
           allow_warn: allowWarn,
           dry_run: dryRun,
           expected_bundle_sha256: expectedSha || undefined,
+          expected_preview_digest: expectedPreviewDigest || undefined,
         });
         resp = await fetch(`${API_BASE}/sanitize/upload`, {
           method: "POST",
@@ -1687,6 +1943,14 @@
 
       if (dryRun) {
         const manifest = await resp.json();
+        state.lastPreview = {
+          previewDigest: manifest.preview_digest || null,
+          expectedSha: (requestedOpts && requestedOpts.expectedSha) || manifest.bundle_sha256 || null,
+          candidateIds: requestedOpts ? requestedOpts.candidateIds : [],
+          skillName: requestedOpts ? requestedOpts.skillName : null,
+          allowWarn: requestedOpts ? requestedOpts.allowWarn : allowWarn,
+          multiSkillMode: requestedOpts ? requestedOpts.multiSkillMode : Boolean(manifest.multi_skill_mode),
+        };
         renderSanitizePreview(manifest);
       } else {
         const blob = await resp.blob();
@@ -1695,7 +1959,8 @@
         const postScore = resp.headers.get("X-Skill-Scanner-Score") || "0";
         const keptCount = resp.headers.get("X-Skill-Scanner-Kept-Count") || "0";
         const strippedCount = resp.headers.get("X-Skill-Scanner-Stripped-Count") || "0";
-        triggerDownload(`${safeSlug(headerSkill)}-sanitized.zip`, blob, "application/zip");
+        state.lastPreview = null;
+        triggerDownload(`${safeFilenameSlug(headerSkill)}-sanitized.zip`, blob, "application/zip");
         renderDownloadedBanner(headerSkill, postVerdict, postScore, keptCount, strippedCount);
       }
     } catch (err) {
@@ -1709,13 +1974,8 @@
     } finally {
       activeBtn.textContent = origBtnText;
       const detectedSkills = (state.lastScan && state.lastScan.summary && state.lastScan.summary.detected_skills) || [];
-      const hasSkills = detectedSkills.length > 0;
-      els.sanitizePreviewBtn.disabled = !hasSkills;
-      els.sanitizeDownloadBtn.disabled = !hasSkills;
-      if (previewDownloadBtn && previewDownloadBtn.isConnected) {
-        previewDownloadBtn.disabled = !hasSkills;
-      }
       syncSelectionUi(detectedSkills);
+      syncPreviewStaleState();
     }
   }
 
@@ -1776,10 +2036,24 @@
     }
     headerBar.appendChild(headerMeta);
 
-    const directDownloadBtn = el("button", "btn btn-primary btn-compact", "Download verified .zip");
+    const directDownloadBtn = el("button", "btn btn-primary btn-compact", "Download previewed .zip");
+    directDownloadBtn.id = "preview-download-btn";
     directDownloadBtn.type = "button";
     directDownloadBtn.addEventListener("click", () => {
-      runSanitizeRequest(false, manifest.multi_skill_mode ? includedIds : undefined);
+      if (!state.lastPreview || isPreviewStale()) {
+        syncPreviewStaleState();
+        return;
+      }
+      const previewSnap = state.lastPreview;
+      runSanitizeRequest(
+        false,
+        previewSnap.multiSkillMode ? previewSnap.candidateIds : undefined,
+        {
+          previewDigest: previewSnap.previewDigest,
+          skillName: previewSnap.skillName,
+          allowWarn: previewSnap.allowWarn,
+        }
+      );
     });
     headerBar.appendChild(directDownloadBtn);
     els.sanitizeResult.appendChild(headerBar);
@@ -1880,6 +2154,7 @@
     cols.appendChild(strippedBox);
     els.sanitizeResult.appendChild(cols);
     els.sanitizeResult.classList.remove("is-hidden");
+    syncPreviewStaleState();
   }
 
   function buildStandaloneHtmlReport(payload) {
@@ -1889,8 +2164,12 @@
     const capDiff = report.capability_diff || [];
     const verdict = escapeHtml(report.verdict);
     const verdictClass = String(report.verdict || "pass").toLowerCase();
-    const skillName = report.declared_capabilities && report.declared_capabilities.name;
-    const title = escapeHtml(skillName ? `${skillName} scan report` : "Skill Scanner report");
+    const exportSlug = getReportExportSlug(report, summary);
+    const detectedSkills = (summary && summary.detected_skills) || [];
+    const headerTitle = detectedSkills.length > 1
+      ? `${exportSlug} (${detectedSkills.length} skills)`
+      : `${exportSlug} scan report`;
+    const title = escapeHtml(headerTitle);
 
     const capRowsHtml = capDiff
       .map(
@@ -1926,7 +2205,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Skill Scanner Report | ${verdict} (${escapeHtml(report.score)}/100)</title>
+<title>${escapeHtml(exportSlug)} | Skill Scanner Report | ${verdict} (${escapeHtml(report.score)}/100)</title>
 <style>
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; background: #ffffff; color: #0f172a; margin: 0; padding: 2.5rem 1.25rem; line-height: 1.5; }
   .wrap { max-width: 880px; margin: 0 auto; }
@@ -2135,7 +2414,9 @@
       const data = await resp.json();
       state.health = { ...state.health, ...data };
       const limitLabel = formatBytes(state.health.max_upload_bytes);
-      els.healthPill.textContent = `v${state.health.scanner_version} · max ${limitLabel}`;
+      clearChildren(els.healthPill);
+      els.healthPill.appendChild(document.createTextNode(`v${state.health.scanner_version}`));
+      els.healthPill.appendChild(el("span", "health-limit-suffix", ` · max ${limitLabel}`));
       els.uploadLimitNote.textContent = `Skips node_modules and .venv; keeps .git/hooks and .git/config. Max ${limitLabel}.`;
     } catch {
       els.healthPill.textContent = "Engine offline";
@@ -2156,7 +2437,9 @@
 
     document.addEventListener("keydown", (evt) => {
       if (evt.key === "Escape" && els.exportMenu && els.exportMenu.open) {
-        closeExportMenu();
+        const insideMenu = els.exportMenu.contains(document.activeElement);
+        closeExportMenu(insideMenu);
+        return;
       }
       if (
         evt.key === "/" &&
@@ -2172,6 +2455,37 @@
         els.urlInput.select();
       }
     });
+
+    if (els.exportMenu && els.exportMenuTrigger) {
+      const syncExportExpanded = () => {
+        els.exportMenuTrigger.setAttribute("aria-expanded", els.exportMenu.open ? "true" : "false");
+      };
+      els.exportMenu.addEventListener("toggle", syncExportExpanded);
+      els.exportMenuTrigger.addEventListener("click", () => {
+        setTimeout(syncExportExpanded, 0);
+      });
+      els.exportMenuTrigger.addEventListener("keydown", (evt) => {
+        if (evt.key === "ArrowDown") {
+          evt.preventDefault();
+          if (!els.exportMenu.open) {
+            els.exportMenu.open = true;
+            els.exportMenuTrigger.setAttribute("aria-expanded", "true");
+          }
+          const firstBtn = els.exportDropdownList && els.exportDropdownList.querySelector("button.dropdown-item");
+          if (firstBtn) {
+            firstBtn.focus();
+          }
+        }
+      });
+    }
+
+    if (els.intakeErrorEditBtn) {
+      els.intakeErrorEditBtn.addEventListener("click", () => {
+        if (els.urlInput) {
+          els.urlInput.focus();
+        }
+      });
+    }
 
     els.tabUrl.addEventListener("click", () => switchSourceTab("url"));
     els.tabUpload.addEventListener("click", () => switchSourceTab("upload"));
@@ -2201,6 +2515,16 @@
     els.urlForm.addEventListener("submit", (evt) => {
       evt.preventDefault();
       const url = els.urlInput.value.trim();
+      if (!url) {
+        showError(
+          els.intakeError,
+          els.intakeErrorTitle,
+          els.intakeErrorBody,
+          "Invalid URL",
+          "Enter an HTTPS GitHub repo, skill folder, or archive URL (for example, https://github.com/owner/repo)."
+        );
+        return;
+      }
       const strict = Boolean(els.urlStrict.checked);
       executeScanRequest(
         `${API_BASE}/scan/url`,
@@ -2322,20 +2646,22 @@
     });
 
     els.exportHtmlBtn.addEventListener("click", () => {
-      closeExportMenu();
+      const restore = els.exportMenu && els.exportMenu.contains(document.activeElement);
+      closeExportMenu(restore);
       if (!state.lastScan) {
         return;
       }
-      const name = safeSlug(state.lastScan.report.declared_capabilities?.name || "skill-scan");
+      const name = getReportExportSlug(state.lastScan.report, state.lastScan.summary);
       triggerDownload(`${name}-scan-report.html`, buildStandaloneHtmlReport(state.lastScan), "text/html;charset=utf-8");
     });
 
     els.exportMdBtn.addEventListener("click", async () => {
-      closeExportMenu();
+      const restore = els.exportMenu && els.exportMenu.contains(document.activeElement);
+      closeExportMenu(restore);
       if (!state.lastScan) {
         return;
       }
-      const name = safeSlug(state.lastScan.report.declared_capabilities?.name || "skill-scan");
+      const name = getReportExportSlug(state.lastScan.report, state.lastScan.summary);
       const content = await fetchExport("markdown", els.exportMdBtn);
       if (content !== null) {
         triggerDownload(`${name}-scan-report.md`, content, "text/markdown;charset=utf-8");
@@ -2358,11 +2684,12 @@
     });
 
     els.exportSarifBtn.addEventListener("click", async () => {
-      closeExportMenu();
+      const restore = els.exportMenu && els.exportMenu.contains(document.activeElement);
+      closeExportMenu(restore);
       if (!state.lastScan) {
         return;
       }
-      const name = safeSlug(state.lastScan.report.declared_capabilities?.name || "skill-scan");
+      const name = getReportExportSlug(state.lastScan.report, state.lastScan.summary);
       const content = await fetchExport("sarif", els.exportSarifBtn);
       if (content !== null) {
         triggerDownload(`${name}-scan-report.sarif.json`, content, "application/sarif+json;charset=utf-8");
@@ -2370,11 +2697,12 @@
     });
 
     els.exportJsonBtn.addEventListener("click", () => {
-      closeExportMenu();
+      const restore = els.exportMenu && els.exportMenu.contains(document.activeElement);
+      closeExportMenu(restore);
       if (!state.lastScan) {
         return;
       }
-      const name = safeSlug(state.lastScan.report.declared_capabilities?.name || "skill-scan");
+      const name = getReportExportSlug(state.lastScan.report, state.lastScan.summary);
       triggerDownload(
         `${name}-scan-report.json`,
         `${JSON.stringify(state.lastScan.report, null, 2)}\n`,
@@ -2400,6 +2728,7 @@
       const skills = (state.lastScan && state.lastScan.summary && state.lastScan.summary.detected_skills) || [];
       initMultiSkillSelection(skills);
       renderSkillsSection(skills, Number((state.lastScan && state.lastScan.summary && state.lastScan.summary.repo_level_finding_count) || 0));
+      syncPreviewStaleState();
       saveSessionState();
     });
 
@@ -2407,7 +2736,18 @@
       const skills = (state.lastScan && state.lastScan.summary && state.lastScan.summary.detected_skills) || [];
       state.selectedSkills = new Set(skills.map((s) => getSkillId(s)));
       renderSkillsSection(skills, Number((state.lastScan && state.lastScan.summary && state.lastScan.summary.repo_level_finding_count) || 0));
+      syncPreviewStaleState();
       saveSessionState();
+    });
+
+    els.sanitizeSkillSelect.addEventListener("change", () => {
+      const skills = (state.lastScan && state.lastScan.summary && state.lastScan.summary.detected_skills) || [];
+      syncSelectionUi(skills);
+      syncPreviewStaleState();
+    });
+
+    els.sanitizeAllowWarn.addEventListener("change", () => {
+      syncPreviewStaleState();
     });
 
     els.filterRepoFindingsBtn.addEventListener("click", () => {
@@ -2426,7 +2766,13 @@
     });
 
     els.sanitizePreviewBtn.addEventListener("click", () => runSanitizeRequest(true));
-    els.sanitizeDownloadBtn.addEventListener("click", () => runSanitizeRequest(false));
+    els.sanitizeDownloadBtn.addEventListener("click", () => {
+      const matchingDigest = state.lastPreview && !isPreviewStale() ? state.lastPreview.previewDigest : null;
+      if (state.lastPreview && isPreviewStale()) {
+        state.lastPreview = null;
+      }
+      runSanitizeRequest(false, undefined, matchingDigest ? { previewDigest: matchingDigest } : undefined);
+    });
   }
 
   const brandLink = document.querySelector(".brand-wrap");

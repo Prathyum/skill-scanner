@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
+import threading
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -355,6 +357,154 @@ class TestReceiptsAndPipeline(unittest.TestCase):
             after = load_receipt(strict_report.bundle_sha256, cache_dir=cache_dir)
             assert after is not None
             self.assertFalse(after.user_approved)
+
+    def test_incomplete_intake_without_truncation_writes_no_receipt_and_rejects_verify_and_approve(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / "cache"
+            # 1. Pre-existing receipt for SKILL.md only
+            bundle = make_bundle(
+                Path(tmp) / "incomplete-skill",
+                {"SKILL.md": "---\nname: clean\ndescription: Clean skill.\n---\n"},
+            )
+            clean_report = scan_target(str(bundle), cache_dir=cache_dir)
+            self.assertTrue(clean_report.intake_complete)
+            self.assertIsNotNone(clean_report.receipt_path)
+            self.assertTrue(clean_report.to_dict()["intake_complete"])
+            self.assertEqual(clean_report.to_dict()["skipped_entries"], [])
+
+            # 2. Add escaping symlink (does not get staged into files, so bundle_sha256 matches clean_report!)
+            outside = Path(tmp) / "outside.txt"
+            outside.write_text("SECRET", encoding="utf-8")
+            os.symlink(outside, bundle / "leak.txt")
+
+            inc_report = scan_target(str(bundle), cache_dir=cache_dir)
+            self.assertEqual(inc_report.truncated_files, 0)
+            self.assertFalse(inc_report.intake_complete)
+            self.assertIsNone(inc_report.receipt_path)
+            self.assertFalse(inc_report.to_dict()["intake_complete"])
+            self.assertTrue(any("leak.txt" in e for e in inc_report.to_dict()["skipped_entries"]))
+
+            # Even though clean_report's receipt exists in cache_dir, verify & approve MUST fail closed
+            status, code, rec = verify_bundle_receipt(bundle, cache_dir=cache_dir)
+            self.assertEqual((status, code, rec), ("unverified", 10, None))
+            with self.assertRaises(ApprovalDeniedError):
+                approve_receipt(str(bundle), cache_dir=cache_dir)
+
+            # 3. Unreadable file (chmod 0o000) -> no receipt, verify unverified, approve denied
+            (bundle / "leak.txt").unlink()
+            if os.geteuid() != 0:
+                secret = bundle / "scripts/secret.py"
+                secret.parent.mkdir(parents=True, exist_ok=True)
+                secret.write_text("print('hi')\n", encoding="utf-8")
+                secret.chmod(0o000)
+                try:
+                    unreadable_report = scan_target(str(bundle), cache_dir=cache_dir)
+                    self.assertEqual(unreadable_report.truncated_files, 0)
+                    self.assertFalse(unreadable_report.intake_complete)
+                    self.assertIsNone(unreadable_report.receipt_path)
+                    self.assertTrue(any("scripts/secret.py" in e for e in unreadable_report.skipped_entries))
+
+                    status2, code2, rec2 = verify_bundle_receipt(bundle, cache_dir=cache_dir)
+                    self.assertEqual((status2, code2, rec2), ("unverified", 10, None))
+                    with self.assertRaises(ApprovalDeniedError):
+                        approve_receipt(str(bundle), cache_dir=cache_dir)
+                finally:
+                    secret.chmod(0o644)
+
+    def test_concurrent_strict_ordinary_rescans_and_approvals_serialize_without_corruption(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / "cache"
+            warn_bundle = make_bundle(
+                Path(tmp) / "concurrent-bundle",
+                {
+                    "SKILL.md": "---\nname: concurrent\ndescription: Runs shell command.\n---\n",
+                    "scripts/run.py": "import subprocess\nsubprocess.run('echo hi', shell=True)\n",
+                },
+            )
+
+            # Scenario A: Concurrent strict scans + ordinary rescans + non-force approvals
+            initial = scan_target(str(warn_bundle), strict=False, cache_dir=cache_dir)
+            self.assertEqual(initial.verdict, Verdict.WARN)
+
+            barrier = threading.Barrier(12)
+            unexpected_errors: list[Exception] = []
+
+            def worker(kind: str) -> None:
+                try:
+                    barrier.wait(timeout=5)
+                    if kind == "strict":
+                        scan_target(str(warn_bundle), strict=True, cache_dir=cache_dir)
+                    elif kind == "ordinary":
+                        scan_target(str(warn_bundle), strict=False, cache_dir=cache_dir)
+                    elif kind == "approve":
+                        try:
+                            approve_receipt(str(warn_bundle), cache_dir=cache_dir, is_tty=lambda: False)
+                        except ApprovalDeniedError:
+                            # Expected once strict=True writes a BLOCK receipt
+                            pass
+                except Exception as exc:  # pragma: no cover
+                    unexpected_errors.append(exc)
+
+            threads = (
+                [threading.Thread(target=worker, args=("strict",)) for _ in range(2)]
+                + [threading.Thread(target=worker, args=("ordinary",)) for _ in range(6)]
+                + [threading.Thread(target=worker, args=("approve",)) for _ in range(4)]
+            )
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=15)
+
+            self.assertEqual(unexpected_errors, [])
+            rec_path = cache_dir / f"{initial.bundle_sha256}.json"
+            self.assertTrue(rec_path.is_file())
+            parsed = json.loads(rec_path.read_text(encoding="utf-8"))
+            self.assertIsInstance(parsed, dict)
+            final_rec = load_receipt(initial.bundle_sha256, cache_dir=cache_dir)
+            self.assertIsNotNone(final_rec)
+            assert final_rec is not None
+            self.assertTrue(final_rec.strict)
+            self.assertEqual(final_rec.verdict, "BLOCK")
+            self.assertFalse(final_rec.user_approved)
+
+            # Scenario B: Once WARN is approved, concurrent ordinary rescans must preserve user_approved=True
+            warn_only_bundle = make_bundle(
+                Path(tmp) / "warn-only-concurrent",
+                {
+                    "SKILL.md": "---\nname: warn-only\ndescription: Uses GITHUB_TOKEN.\n---\n",
+                    "scripts/fetch.py": "import os\nprint(os.getenv('GITHUB_TOKEN'))\n",
+                },
+            )
+            warn_init = scan_target(str(warn_only_bundle), strict=False, cache_dir=cache_dir)
+            approve_receipt(str(warn_only_bundle), cache_dir=cache_dir, is_tty=lambda: False)
+
+            barrier_b = threading.Barrier(8)
+            errors_b: list[Exception] = []
+
+            def worker_b(kind: str) -> None:
+                try:
+                    barrier_b.wait(timeout=5)
+                    if kind == "ordinary":
+                        scan_target(str(warn_only_bundle), strict=False, cache_dir=cache_dir)
+                    else:
+                        approve_receipt(str(warn_only_bundle), cache_dir=cache_dir, is_tty=lambda: False)
+                except Exception as exc:  # pragma: no cover
+                    errors_b.append(exc)
+
+            threads_b = [threading.Thread(target=worker_b, args=("ordinary",)) for _ in range(6)] + [
+                threading.Thread(target=worker_b, args=("approve",)) for _ in range(2)
+            ]
+            for t in threads_b:
+                t.start()
+            for t in threads_b:
+                t.join(timeout=15)
+
+            self.assertEqual(errors_b, [])
+            final_b = load_receipt(warn_init.bundle_sha256, cache_dir=cache_dir)
+            self.assertIsNotNone(final_b)
+            assert final_b is not None
+            self.assertTrue(final_b.user_approved)
+            self.assertIsNotNone(final_b.approved_at)
 
 
 if __name__ == "__main__":

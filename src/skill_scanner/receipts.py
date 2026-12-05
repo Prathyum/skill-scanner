@@ -8,9 +8,16 @@ import re
 import socket
 import sys
 import tempfile
+import threading
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    fcntl = None  # type: ignore[assignment]
 
 from . import __version__
 from .intake import IntakeError, stage_target
@@ -18,6 +25,9 @@ from .inventory import build_inventory
 from .models import POLICY_VERSION, Receipt, ScanReport, redact_source_url
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_PROCESS_LOCKS_GUARD = threading.Lock()
+_PROCESS_LOCKS: dict[tuple[str, str], threading.RLock] = {}
+_LOCK_DEPTHS: dict[tuple[str, str], int] = {}
 
 
 class ApprovalDeniedError(Exception):
@@ -45,6 +55,46 @@ def _format_iso_utc(dt: datetime) -> str:
 def _receipt_path(bundle_sha256: str, cache_dir: Path | None) -> Path:
     base = cache_dir if cache_dir is not None else default_cache_dir()
     return base / f"{bundle_sha256}.json"
+
+
+def _get_process_lock(key: tuple[str, str]) -> threading.RLock:
+    with _PROCESS_LOCKS_GUARD:
+        lock = _PROCESS_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _PROCESS_LOCKS[key] = lock
+        return lock
+
+
+@contextmanager
+def _receipt_lock(bundle_sha256: str, cache_dir: Path | None) -> Iterator[None]:
+    """Serialize in-process and cross-process receipt state transitions per digest."""
+    base = cache_dir if cache_dir is not None else default_cache_dir()
+    base.mkdir(parents=True, exist_ok=True)
+    key = (str(base.resolve()), bundle_sha256)
+    proc_lock = _get_process_lock(key)
+    with proc_lock:
+        depth = _LOCK_DEPTHS.get(key, 0)
+        _LOCK_DEPTHS[key] = depth + 1
+        lock_fd: int | None = None
+        try:
+            if depth == 0 and fcntl is not None:
+                lock_path = base / f".{bundle_sha256}.lock"
+                lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+                fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            if lock_fd is not None:
+                try:
+                    fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+                os.close(lock_fd)
+            remaining = _LOCK_DEPTHS.get(key, 1) - 1
+            if remaining <= 0:
+                _LOCK_DEPTHS.pop(key, None)
+            else:
+                _LOCK_DEPTHS[key] = remaining
 
 
 def _persist_receipt(receipt: Receipt, cache_dir: Path | None) -> Path:
@@ -75,40 +125,55 @@ def write_receipt(
 ) -> Path:
     """Persist a signed content-hashed receipt for a completed scan report."""
     now = _parse_iso_utc(report.scanned_at)
-    existing = load_receipt(report.bundle_sha256, cache_dir=cache_dir)
-    if (
-        existing is not None
-        and existing.complete
-        and existing.policy_version == POLICY_VERSION
-        and existing.scanner_version == report.scanner_version
-        and existing.strict
-        and not strict
-    ):
-        try:
-            existing_exp = _parse_iso_utc(existing.expires_at)
-        except ValueError:
-            existing_exp = None
-        if existing_exp is not None and now <= existing_exp:
+    with _receipt_lock(report.bundle_sha256, cache_dir):
+        existing = load_receipt(report.bundle_sha256, cache_dir=cache_dir)
+        existing_unexpired = False
+        if (
+            existing is not None
+            and existing.complete
+            and existing.policy_version == POLICY_VERSION
+            and existing.scanner_version == report.scanner_version
+        ):
+            try:
+                existing_exp = _parse_iso_utc(existing.expires_at)
+            except ValueError:
+                existing_exp = None
+            existing_unexpired = existing_exp is not None and now <= existing_exp
+
+        if existing_unexpired and existing is not None and existing.strict and not strict:
             # Preserve authority of an unexpired strict decision across ordinary rescans.
             return _receipt_path(report.bundle_sha256, cache_dir)
 
-    expires = now + timedelta(days=ttl_days)
-    receipt = Receipt(
-        schema_version=1,
-        bundle_sha256=report.bundle_sha256,
-        scanned_at=_format_iso_utc(now),
-        expires_at=_format_iso_utc(expires),
-        scanner_version=report.scanner_version,
-        policy_version=POLICY_VERSION,
-        complete=(report.truncated_files == 0 and not report.error_message),
-        strict=strict,
-        source=redact_source_url(report.source),
-        verdict=str(report.verdict),
-        score=report.score,
-        user_approved=user_approved,
-        approved_at=_format_iso_utc(now) if user_approved else None,
-    )
-    return _persist_receipt(receipt, cache_dir)
+        effective_user_approved = user_approved
+        effective_approved_at = _format_iso_utc(now) if user_approved else None
+        if (
+            not effective_user_approved
+            and existing_unexpired
+            and existing is not None
+            and existing.user_approved
+            and existing.verdict == str(report.verdict)
+            and (not strict or existing.strict)
+        ):
+            effective_user_approved = True
+            effective_approved_at = existing.approved_at
+
+        expires = now + timedelta(days=ttl_days)
+        receipt = Receipt(
+            schema_version=1,
+            bundle_sha256=report.bundle_sha256,
+            scanned_at=_format_iso_utc(now),
+            expires_at=_format_iso_utc(expires),
+            scanner_version=report.scanner_version,
+            policy_version=POLICY_VERSION,
+            complete=(report.intake_complete and report.truncated_files == 0 and not report.error_message),
+            strict=strict,
+            source=redact_source_url(report.source),
+            verdict=str(report.verdict),
+            score=report.score,
+            user_approved=effective_user_approved,
+            approved_at=effective_approved_at,
+        )
+        return _persist_receipt(receipt, cache_dir)
 
 
 def load_receipt(bundle_sha256: str, *, cache_dir: Path | None = None) -> Receipt | None:
@@ -127,17 +192,18 @@ def load_receipt(bundle_sha256: str, *, cache_dir: Path | None = None) -> Receip
         return None
 
 
-def _inspect_path_bundle(path: Path) -> tuple[str, int]:
-    """Recompute bundle SHA-256 and truncation count on a local path without executing code."""
+def _inspect_path_bundle(path: Path) -> tuple[str, int, bool]:
+    """Recompute bundle SHA-256, truncation count, and completeness without executing code."""
     with stage_target(str(path)) as staged:
         inv = build_inventory(staged)
         truncated = max(staged.truncated_files, inv.truncated_files)
-        return inv.bundle_sha256, truncated
+        intake_complete = staged.intake_complete and inv.intake_complete and truncated == 0
+        return inv.bundle_sha256, truncated, intake_complete
 
 
 def compute_path_bundle_sha256(path: Path) -> str:
     """Recompute bundle SHA-256 on a local skill/plugin path without executing code."""
-    bundle_sha256, _ = _inspect_path_bundle(path)
+    bundle_sha256, _, _ = _inspect_path_bundle(path)
     return bundle_sha256
 
 
@@ -149,8 +215,8 @@ def verify_bundle_receipt(
 ) -> tuple[str, int, Receipt | None]:
     """Verify current directory hash against unexpired, complete, policy-bound scan receipt."""
     current_time = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    bundle_sha256, truncated_files = _inspect_path_bundle(path)
-    if truncated_files > 0:
+    bundle_sha256, truncated_files, intake_complete = _inspect_path_bundle(path)
+    if not intake_complete or truncated_files > 0:
         return "unverified", 10, None
 
     receipt = load_receipt(bundle_sha256, cache_dir=cache_dir)
@@ -208,6 +274,34 @@ def _save_approved_receipt(receipt: Receipt, cache_dir: Path | None) -> Receipt:
     return updated
 
 
+def _load_valid_approvable_receipt(
+    bundle_sha256: str,
+    *,
+    cache_dir: Path | None,
+    current_time: datetime,
+) -> Receipt:
+    receipt = load_receipt(bundle_sha256, cache_dir=cache_dir)
+    if receipt is None:
+        raise ApprovalDeniedError(f"No receipt found for {bundle_sha256}. Run 'skill-scan scan' first.")
+
+    if not receipt.complete:
+        raise ApprovalDeniedError("Cannot approve an incomplete receipt; re-scan target first.")
+    if receipt.policy_version != POLICY_VERSION or receipt.scanner_version != __version__:
+        raise ApprovalDeniedError(
+            "Cannot approve receipt with mismatched policy or scanner version; re-scan target first."
+        )
+
+    try:
+        expires_at = _parse_iso_utc(receipt.expires_at)
+    except ValueError as exc:
+        raise ApprovalDeniedError("Cannot approve receipt with invalid expiry; rescan target first.") from exc
+    if current_time > expires_at:
+        raise ApprovalDeniedError(
+            "Cannot approve expired receipt; run 'skill-scan scan' to rescan the target first."
+        )
+    return receipt
+
+
 def approve_receipt(
     target: str,
     *,
@@ -226,42 +320,37 @@ def approve_receipt(
         if not path.exists():
             raise ApprovalDeniedError(f"Target path does not exist: {target}")
         try:
-            bundle_sha256, truncated_files = _inspect_path_bundle(path)
+            bundle_sha256, truncated_files, intake_complete = _inspect_path_bundle(path)
         except IntakeError as exc:
             raise ApprovalDeniedError(f"Cannot hash target {target}: {exc}") from exc
         if truncated_files > 0:
             raise ApprovalDeniedError(
                 f"Cannot approve incomplete target {target} ({truncated_files} files skipped past resource cap)."
             )
-
-    receipt = load_receipt(bundle_sha256, cache_dir=cache_dir)
-    if receipt is None:
-        raise ApprovalDeniedError(f"No receipt found for {bundle_sha256}. Run 'skill-scan scan' first.")
-
-    if not receipt.complete:
-        raise ApprovalDeniedError("Cannot approve an incomplete receipt; re-scan target first.")
-    if receipt.policy_version != POLICY_VERSION or receipt.scanner_version != __version__:
-        raise ApprovalDeniedError(
-            "Cannot approve receipt with mismatched policy or scanner version; re-scan target first."
-        )
+        if not intake_complete:
+            raise ApprovalDeniedError(
+                f"Cannot approve incomplete target {target} (one or more entries could not be inspected)."
+            )
 
     current_time = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    try:
-        expires_at = _parse_iso_utc(receipt.expires_at)
-    except ValueError as exc:
-        raise ApprovalDeniedError("Cannot approve receipt with invalid expiry; rescan target first.") from exc
-    if current_time > expires_at:
-        raise ApprovalDeniedError(
-            "Cannot approve expired receipt; run 'skill-scan scan' to rescan the target first."
+    with _receipt_lock(bundle_sha256, cache_dir):
+        receipt = _load_valid_approvable_receipt(
+            bundle_sha256,
+            cache_dir=cache_dir,
+            current_time=current_time,
         )
 
-    if receipt.verdict == "PASS":
-        return receipt, 0
+        if receipt.verdict == "PASS":
+            return receipt, 0
 
-    if receipt.verdict == "WARN":
-        return _save_approved_receipt(receipt, cache_dir), 0
+        if receipt.verdict == "WARN":
+            if receipt.user_approved:
+                return receipt, 0
+            return _save_approved_receipt(receipt, cache_dir), 0
 
-    if receipt.verdict == "BLOCK":
+        if receipt.verdict != "BLOCK":
+            raise ApprovalDeniedError(f"Cannot approve receipt with verdict '{receipt.verdict}'.")
+
         if not force_unsafe:
             raise ApprovalDeniedError(
                 "Refusing to approve a BLOCK receipt without --force-unsafe."
@@ -271,14 +360,24 @@ def approve_receipt(
             raise ApprovalDeniedError(
                 "Refusing --force-unsafe outside an interactive human terminal (stdin is not a TTY)."
             )
-        ask_fn = prompt_fn if prompt_fn is not None else input
-        reply = ask_fn(
-            f"Bundle {bundle_sha256[:12]} is marked BLOCK (score {receipt.score}/100). "
-            "Type OVERRIDE BLOCK to approve unsafe execution: "
-        ).strip()
-        if reply != "OVERRIDE BLOCK":
-            raise ApprovalDeniedError("Confirmation did not match 'OVERRIDE BLOCK'; approval denied.")
+        score_for_prompt = receipt.score
 
-        return _save_approved_receipt(receipt, cache_dir), 0
+    ask_fn = prompt_fn if prompt_fn is not None else input
+    reply = ask_fn(
+        f"Bundle {bundle_sha256[:12]} is marked BLOCK (score {score_for_prompt}/100). "
+        "Type OVERRIDE BLOCK to approve unsafe execution: "
+    ).strip()
+    if reply != "OVERRIDE BLOCK":
+        raise ApprovalDeniedError("Confirmation did not match 'OVERRIDE BLOCK'; approval denied.")
 
-    raise ApprovalDeniedError(f"Cannot approve receipt with verdict '{receipt.verdict}'.")
+    with _receipt_lock(bundle_sha256, cache_dir):
+        latest = _load_valid_approvable_receipt(
+            bundle_sha256,
+            cache_dir=cache_dir,
+            current_time=current_time,
+        )
+        if latest.verdict == "PASS":
+            return latest, 0
+        if latest.verdict not in {"WARN", "BLOCK"}:
+            raise ApprovalDeniedError(f"Cannot approve receipt with verdict '{latest.verdict}'.")
+        return _save_approved_receipt(latest, cache_dir), 0

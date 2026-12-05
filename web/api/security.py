@@ -108,6 +108,17 @@ def get_max_concurrent_scans() -> int:
     return MAX_CONCURRENT_SCANS
 
 
+def get_scan_timeout_seconds(default: float | None = None) -> float:
+    """Return configured scan/sanitize execution timeout in seconds."""
+    raw = os.environ.get("SKILL_SCANNER_TIMEOUT_SECONDS", "").strip()
+    if raw:
+        try:
+            return max(0.01, float(raw))
+        except ValueError:
+            pass
+    return SCAN_TIMEOUT_SECONDS if default is None else float(default)
+
+
 def validate_web_url(
     raw_url: str,
     *,

@@ -85,12 +85,15 @@ def scan_target_detailed(
             review_brief=review_brief,
             file_count=len(inventory.files),
             truncated_files=inventory.truncated_files,
+            intake_complete=inventory.intake_complete,
+            skipped_entries=list(inventory.skipped_entries),
             resolved_source=resolved_source,
             resolved_ref=resolved_ref,
         )
 
         if (
             write_receipt_file
+            and inventory.intake_complete
             and inventory.truncated_files == 0
             and not report.error_message
             and report.verdict != Verdict.ERROR

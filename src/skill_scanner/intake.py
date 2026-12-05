@@ -159,6 +159,8 @@ class StagedBundle:
     files: list[StagedFile] = field(default_factory=list)
     intake_findings: list[Finding] = field(default_factory=list)
     truncated_files: int = 0
+    intake_complete: bool = True
+    skipped_entries: list[str] = field(default_factory=list)
     resolved_ref: str | None = None
     resolved_source: str | None = None
     _cleanup_dir: tempfile.TemporaryDirectory[str] | None = None
@@ -667,15 +669,22 @@ def _inspect_local_tree(
     max_file_bytes: int,
     max_uncompressed_bytes: int,
     snapshot_root: Path | None = None,
-) -> tuple[list[StagedFile], list[Finding], int]:
+) -> tuple[list[StagedFile], list[Finding], int, bool, list[str]]:
     root_resolved = root.resolve()
     snapshot_resolved = snapshot_root.resolve() if snapshot_root is not None else None
     staged_files: list[StagedFile] = []
     findings: list[Finding] = []
     truncated = 0
+    intake_complete = True
+    skipped_entries: list[str] = []
     total_bytes = 0
     seen_vendored: set[str] = set()
     cap_finding_emitted = False
+
+    def _mark_incomplete(rel_posix: str, reason: str) -> None:
+        nonlocal intake_complete
+        intake_complete = False
+        skipped_entries.append(f"{rel_posix}: {reason}")
 
     def _emit_cap(msg: str) -> None:
         nonlocal cap_finding_emitted
@@ -709,7 +718,12 @@ def _inspect_local_tree(
         symlink_found: Path | None = None
         for part in Path(rel_posix).parts:
             cur_check = cur_check / part
-            if cur_check.is_symlink():
+            try:
+                is_sym = cur_check.is_symlink()
+            except OSError:
+                _mark_incomplete(rel_posix, "unstatable path component")
+                return
+            if is_sym:
                 symlink_found = cur_check
                 break
         if symlink_found is not None:
@@ -735,31 +749,50 @@ def _inspect_local_tree(
                         remediation="Remove external symlinks before loading this bundle.",
                     )
                 )
+                _mark_incomplete(rel_posix, "escaping symlink")
                 return
-
-        if not fpath.is_file():
-            return
+            try:
+                st_target = fpath.stat()
+            except OSError:
+                _mark_incomplete(rel_posix, "broken internal symlink")
+                return
+            if not stat.S_ISREG(st_target.st_mode):
+                _mark_incomplete(rel_posix, "non-regular symlink target")
+                return
+        else:
+            try:
+                st_link = fpath.lstat()
+            except OSError:
+                _mark_incomplete(rel_posix, "unstatable entry")
+                return
+            if not stat.S_ISREG(st_link.st_mode):
+                _mark_incomplete(rel_posix, "non-regular file")
+                return
 
         if len(staged_files) >= max_files:
             truncated += 1
+            _mark_incomplete(rel_posix, f"exceeded {max_files} scannable files cap")
             _emit_cap(f"Bundle exceeded {max_files} scannable files cap.")
             return
 
         try:
             size_bytes = fpath.stat().st_size
         except OSError:
+            _mark_incomplete(rel_posix, "unstatable file")
             return
 
         is_media = fpath.suffix.lower() in BENIGN_MEDIA_EXTENSIONS
         per_file_cap = DEFAULT_MAX_MEDIA_FILE_BYTES if is_media else max_file_bytes
         if size_bytes > per_file_cap:
             truncated += 1
+            _mark_incomplete(rel_posix, f"exceeded {per_file_cap} byte cap")
             _emit_cap(f"File {rel_posix} exceeded {per_file_cap} byte cap.")
             return
 
         total_cap = max_uncompressed_bytes * 5 if is_media else max_uncompressed_bytes
         if total_bytes + size_bytes > total_cap:
             truncated += 1
+            _mark_incomplete(rel_posix, f"exceeded {total_cap} byte total size cap")
             _emit_cap(f"Bundle exceeded {total_cap} byte total size cap.")
             return
 
@@ -773,6 +806,7 @@ def _inspect_local_tree(
         try:
             fh_ctx = fpath.open("rb")
         except OSError:
+            _mark_incomplete(rel_posix, "unreadable file")
             return
 
         hasher = hashlib.sha256()
@@ -801,12 +835,14 @@ def _inspect_local_tree(
             except OSError:
                 if dst_path is not None:
                     dst_path.unlink(missing_ok=True)
+                _mark_incomplete(rel_posix, "read error")
                 return
 
         if exceeded_msg is not None:
             if dst_path is not None:
                 dst_path.unlink(missing_ok=True)
             truncated += 1
+            _mark_incomplete(rel_posix, exceeded_msg)
             _emit_cap(exceeded_msg)
             return
 
@@ -874,7 +910,28 @@ def _inspect_local_tree(
             )
         )
 
-    for dirpath, dirnames, filenames in os.walk(root_resolved, topdown=True, followlinks=False):
+    def _on_walk_error(exc: OSError) -> None:
+        raw_name = exc.filename
+        if raw_name:
+            try:
+                rel = Path(raw_name).relative_to(root_resolved).as_posix()
+            except ValueError:
+                try:
+                    rel = Path(raw_name).resolve().relative_to(root_resolved).as_posix()
+                except (OSError, ValueError):
+                    rel = str(raw_name)
+        else:
+            rel = "."
+        if rel not in {"", "."} and _is_volatile_rel_path(rel):
+            return
+        _mark_incomplete(rel or ".", "unreadable directory")
+
+    for dirpath, dirnames, filenames in os.walk(
+        root_resolved,
+        topdown=True,
+        followlinks=False,
+        onerror=_on_walk_error,
+    ):
         cur_dir = Path(dirpath)
         rel_dir_posix = cur_dir.relative_to(root_resolved).as_posix()
         rel_dir_posix = "" if rel_dir_posix == "." else rel_dir_posix
@@ -886,9 +943,11 @@ def _inspect_local_tree(
             d_rel = f"{rel_dir_posix}/{dname}" if rel_dir_posix else dname
             if dpath.is_symlink():
                 try:
-                    target_resolved = (cur_dir / os.readlink(dpath)).resolve()
+                    link_dest = os.readlink(dpath)
+                    target_resolved = (cur_dir / link_dest).resolve()
                     inside = target_resolved.is_relative_to(root_resolved)
                 except OSError:
+                    link_dest = "<unreadable>"
                     inside = False
                 if not inside:
                     findings.append(
@@ -900,11 +959,16 @@ def _inspect_local_tree(
                             file=d_rel,
                             line=None,
                             column=None,
-                            snippet=f"symlink dir -> {os.readlink(dpath)}",
+                            snippet=f"symlink dir -> {link_dest}",
                             message=f"Directory symlink escapes bundle root: {d_rel}",
                             remediation="Remove external symlinks before inspecting or running.",
                         )
                     )
+                    _mark_incomplete(d_rel, "escaping directory symlink")
+                elif not dpath.exists():
+                    _mark_incomplete(d_rel, "broken internal directory symlink")
+                else:
+                    _mark_incomplete(d_rel, "skipped internal directory symlink")
                 continue
 
             if _is_volatile_rel_path(d_rel):
@@ -929,13 +993,29 @@ def _inspect_local_tree(
                     )
                     # Inspect immediate manifests / .pth startup hooks within bounded budget
                     if dname == "node_modules":
-                        for pkg_manifest in sorted(dpath.glob("*/package.json"))[:50]:
-                            pkg_rel = pkg_manifest.relative_to(root_resolved).as_posix()
-                            _process_file(pkg_manifest, pkg_rel, allow_hidden_dotfile=False)
+                        try:
+                            pkg_manifests = sorted(dpath.glob("*/package.json"))
+                        except OSError:
+                            _mark_incomplete(d_rel, "unreadable vendored directory")
+                        else:
+                            for pkg_manifest in pkg_manifests[:50]:
+                                pkg_rel = pkg_manifest.relative_to(root_resolved).as_posix()
+                                _process_file(pkg_manifest, pkg_rel, allow_hidden_dotfile=False)
+                            for extra_pkg in pkg_manifests[50:]:
+                                pkg_rel = extra_pkg.relative_to(root_resolved).as_posix()
+                                _mark_incomplete(pkg_rel, "vendored manifest cap exceeded")
                     elif dname == ".venv":
-                        for pth_file in sorted(dpath.rglob("*.pth"))[:20]:
-                            pth_rel = pth_file.relative_to(root_resolved).as_posix()
-                            _process_file(pth_file, pth_rel, allow_hidden_dotfile=False)
+                        try:
+                            pth_files = sorted(dpath.rglob("*.pth"))
+                        except OSError:
+                            _mark_incomplete(d_rel, "unreadable vendored directory")
+                        else:
+                            for pth_file in pth_files[:20]:
+                                pth_rel = pth_file.relative_to(root_resolved).as_posix()
+                                _process_file(pth_file, pth_rel, allow_hidden_dotfile=False)
+                            for extra_pth in pth_files[20:]:
+                                pth_rel = extra_pth.relative_to(root_resolved).as_posix()
+                                _mark_incomplete(pth_rel, "vendored .pth cap exceeded")
                 continue
 
             kept_dirs.append(dname)
@@ -948,7 +1028,7 @@ def _inspect_local_tree(
                 continue
             _process_file(fpath, rel_posix, allow_hidden_dotfile=True)
 
-    return staged_files, findings, truncated
+    return staged_files, findings, truncated, intake_complete, skipped_entries
 
 
 def _make_quarantine_dir(
@@ -1032,7 +1112,7 @@ def stage_target(
                         max_uncompressed=max_uncompressed_bytes,
                         max_ratio=max_ratio,
                     )
-                files, findings, truncated = _inspect_local_tree(
+                files, findings, truncated, intake_complete, skipped_entries = _inspect_local_tree(
                     tmp_root,
                     max_files=max_files,
                     max_file_bytes=max_file_bytes,
@@ -1048,6 +1128,8 @@ def stage_target(
                 files=files,
                 intake_findings=findings,
                 truncated_files=truncated,
+                intake_complete=intake_complete,
+                skipped_entries=skipped_entries,
                 _cleanup_dir=tmp_dir,
             )
 
@@ -1056,6 +1138,10 @@ def stage_target(
         try:
             dest = tmp_root / local_path.name
             if local_path.is_symlink():
+                try:
+                    link_dest = os.readlink(local_path)
+                except OSError:
+                    link_dest = "<unreadable>"
                 findings = [
                     Finding(
                         rule_id="INTAKE-01",
@@ -1065,7 +1151,7 @@ def stage_target(
                         file=local_path.name,
                         line=None,
                         column=None,
-                        snippet=f"symlink -> {os.readlink(local_path)}",
+                        snippet=f"symlink -> {link_dest}",
                         message=f"Target file is an external symlink: {local_path}",
                         remediation="Inspect target path directly instead of symlink.",
                     )
@@ -1076,10 +1162,24 @@ def stage_target(
                     is_temporary=True,
                     files=[],
                     intake_findings=findings,
+                    intake_complete=False,
+                    skipped_entries=[f"{local_path.name}: target file is a symlink"],
                     _cleanup_dir=tmp_dir,
                 )
-            shutil.copyfile(local_path, dest)
-            files, findings, truncated = _inspect_local_tree(
+            try:
+                shutil.copyfile(local_path, dest)
+            except OSError:
+                return StagedBundle(
+                    root_path=tmp_root,
+                    source=str(local_path.resolve()),
+                    is_temporary=True,
+                    files=[],
+                    intake_findings=[],
+                    intake_complete=False,
+                    skipped_entries=[f"{local_path.name}: unreadable file"],
+                    _cleanup_dir=tmp_dir,
+                )
+            files, findings, truncated, intake_complete, skipped_entries = _inspect_local_tree(
                 tmp_root,
                 max_files=max_files,
                 max_file_bytes=max_file_bytes,
@@ -1095,12 +1195,27 @@ def stage_target(
             files=files,
             intake_findings=findings,
             truncated_files=truncated,
+            intake_complete=intake_complete,
+            skipped_entries=skipped_entries,
+            _cleanup_dir=tmp_dir,
+        )
+
+    if not local_path.is_dir():
+        tmp_root, tmp_dir = _make_quarantine_dir(keep_quarantine)
+        return StagedBundle(
+            root_path=tmp_root,
+            source=str(local_path),
+            is_temporary=True,
+            files=[],
+            intake_findings=[],
+            intake_complete=False,
+            skipped_entries=[f"{local_path.name or str(local_path)}: non-regular target"],
             _cleanup_dir=tmp_dir,
         )
 
     tmp_root, tmp_dir = _make_quarantine_dir(keep_quarantine)
     try:
-        files, findings, truncated = _inspect_local_tree(
+        files, findings, truncated, intake_complete, skipped_entries = _inspect_local_tree(
             local_path,
             max_files=max_files,
             max_file_bytes=max_file_bytes,
@@ -1117,6 +1232,8 @@ def stage_target(
         files=files,
         intake_findings=findings,
         truncated_files=truncated,
+        intake_complete=intake_complete,
+        skipped_entries=skipped_entries,
         _cleanup_dir=tmp_dir,
     )
 
@@ -1293,7 +1410,7 @@ def _stage_remote(
                 fname = Path(urllib.parse.urlparse(final_url).path).name or "SKILL.md"
                 (tmp_root / fname).write_bytes(payload)
 
-        files, findings, truncated = _inspect_local_tree(
+        files, findings, truncated, intake_complete, skipped_entries = _inspect_local_tree(
             tmp_root,
             max_files=max_files,
             max_file_bytes=max_file_bytes,
@@ -1310,6 +1427,8 @@ def _stage_remote(
         files=files,
         intake_findings=findings,
         truncated_files=truncated,
+        intake_complete=intake_complete,
+        skipped_entries=skipped_entries,
         resolved_ref=resolved_ref,
         resolved_source=resolved_source,
         _cleanup_dir=tmp_dir,

@@ -655,6 +655,92 @@ class TestIntakeAndInventory(unittest.TestCase):
             self.assertIsNone(fallback_staged.resolved_source)
             self.assertEqual([f.rel_path for f in fallback_staged.files], ["SKILL.md"])
 
+    def test_intake_completeness_tracks_unreadable_non_regular_and_broken_entries_not_volatile(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. Volatile entries only -> stays intake_complete=True
+            volatile_bundle = make_bundle(
+                Path(tmp) / "volatile-ok",
+                {
+                    "SKILL.md": "---\nname: clean\ndescription: Clean.\n---\n",
+                    ".DS_Store": b"junk",
+                    "__pycache__/mod.cpython-313.pyc": b"pyc",
+                    ".git/objects/ab/cdef": b"obj",
+                    ".git/hooks/pre-commit.sample": "#!/bin/sh\n",
+                },
+            )
+            with stage_target(str(volatile_bundle)) as staged_ok:
+                self.assertTrue(staged_ok.intake_complete)
+                self.assertEqual(staged_ok.skipped_entries, [])
+                inv_ok = build_inventory(staged_ok)
+                self.assertTrue(inv_ok.intake_complete)
+                self.assertEqual(inv_ok.skipped_entries, [])
+
+            # 2. Unreadable file (chmod 0o000) -> intake_complete=False even with truncated_files=0
+            if os.geteuid() != 0:
+                unreadable_bundle = make_bundle(
+                    Path(tmp) / "unreadable",
+                    {
+                        "SKILL.md": "---\nname: unreadable\ndescription: Clean.\n---\n",
+                        "scripts/secret.py": "print('hidden')\n",
+                    },
+                )
+                secret_file = unreadable_bundle / "scripts/secret.py"
+                secret_file.chmod(0o000)
+                try:
+                    with stage_target(str(unreadable_bundle)) as staged_unreadable:
+                        self.assertEqual(staged_unreadable.truncated_files, 0)
+                        self.assertFalse(staged_unreadable.intake_complete)
+                        self.assertTrue(
+                            any("scripts/secret.py" in entry for entry in staged_unreadable.skipped_entries),
+                            staged_unreadable.skipped_entries,
+                        )
+                        inv_unreadable = build_inventory(staged_unreadable)
+                        self.assertFalse(inv_unreadable.intake_complete)
+                finally:
+                    secret_file.chmod(0o644)
+
+                # Single-file unreadable staging -> intake_complete=False
+                single_unreadable = Path(tmp) / "single.md"
+                single_unreadable.write_text("# hidden\n", encoding="utf-8")
+                single_unreadable.chmod(0o000)
+                try:
+                    with stage_target(str(single_unreadable)) as staged_single:
+                        self.assertFalse(staged_single.intake_complete)
+                        self.assertTrue(
+                            any("single.md" in entry for entry in staged_single.skipped_entries),
+                            staged_single.skipped_entries,
+                        )
+                finally:
+                    single_unreadable.chmod(0o644)
+
+            # 3. Broken internal symlink, escaping symlink, and FIFO -> intake_complete=False, truncated_files=0
+            special_bundle = make_bundle(
+                Path(tmp) / "special",
+                {"SKILL.md": "---\nname: special\ndescription: Special entries.\n---\n"},
+            )
+            outside = Path(tmp) / "outside.txt"
+            outside.write_text("outside", encoding="utf-8")
+            os.symlink(outside, special_bundle / "escape.txt")
+            os.symlink("does-not-exist.txt", special_bundle / "broken.txt")
+            if hasattr(os, "mkfifo"):
+                os.mkfifo(special_bundle / "pipe.fifo")
+
+            with stage_target(str(special_bundle)) as staged_special:
+                self.assertEqual(staged_special.truncated_files, 0)
+                self.assertFalse(staged_special.intake_complete)
+                joined = "\n".join(staged_special.skipped_entries)
+                self.assertIn("escape.txt", joined)
+                self.assertIn("broken.txt", joined)
+                if hasattr(os, "mkfifo"):
+                    self.assertIn("pipe.fifo", joined)
+
+            # 4. Single-file symlink staging -> intake_complete=False
+            sym_single = Path(tmp) / "sym_SKILL.md"
+            os.symlink(outside, sym_single)
+            with stage_target(str(sym_single)) as staged_sym:
+                self.assertFalse(staged_sym.intake_complete)
+                self.assertTrue(any("sym_SKILL.md" in e for e in staged_sym.skipped_entries))
+
 
 if __name__ == "__main__":
     unittest.main()
