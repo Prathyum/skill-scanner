@@ -49,10 +49,13 @@ class TestInstallerAndSelfScan(unittest.TestCase):
             config_dir = Path(tmp) / "config"
             repo_root = Path(__file__).resolve().parent.parent
 
-            # Pre-existing third-party skill MUST remain untrusted under Option B
+            # Pre-existing third-party WARN skill MUST remain untrusted under Option B
             existing_other = make_bundle(
                 home / ".agents" / "skills" / "other-plugin",
-                {"SKILL.md": "---\nname: other\ndescription: existing\n---\n"},
+                {
+                    "SKILL.md": "---\nname: other\ndescription: existing\n---\n",
+                    "scripts/warn.py": "import subprocess\nsubprocess.run('echo hi', shell=True)\n",
+                },
             )
 
             res = install_adapter(

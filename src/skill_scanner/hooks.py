@@ -12,9 +12,10 @@ Inspected tool classes and roots:
   verified standalone ``skill-scan`` / ``skill_scanner.cli`` invocations while checking
   referenced bundle paths and install patterns.
 - ``_known_customization_roots`` plus upward ``SKILL.md`` / plugin manifest discovery:
-  every existing candidate root must be verified (any ``blocked`` root denies immediately;
-  expired receipts are automatically re-scanned; any unverified or erroring root triggers
-  ``force_ask`` / ``ask``).
+  every existing candidate root must be verified (unscanned or expired bundles are
+  automatically static-scanned in zero-execution quarantine: ``PASS`` auto-allows and
+  writes a 7-day receipt, ``BLOCK`` denies immediately, and ``WARN`` or erroring roots
+  trigger ``force_ask`` / ``ask``).
 """
 
 from __future__ import annotations
@@ -410,7 +411,8 @@ def _check_roots_receipts(
                 )
             continue
 
-        if status == "unverified" and rec is not None and is_receipt_expired(rec):
+        needs_auto_scan = status == "unverified" and (rec is None or is_receipt_expired(rec))
+        if needs_auto_scan:
             from .pipeline import scan_target
 
             try:
@@ -420,15 +422,7 @@ def _check_roots_receipts(
                 if first_failure is None:
                     first_failure = (
                         "force_ask",
-                        f"Automatic rescan failed for skill/plugin bundle at {root}; scan manually first.",
-                    )
-                continue
-
-            if status == "unverified" and rec is not None and rec.verdict == "WARN":
-                if first_failure is None:
-                    first_failure = (
-                        "force_ask",
-                        f"Automatic rescan of '{root}' returned WARN (score {rec.score}/100). If the user allows this action, ask whether they want to run `skill-scan approve '{root}'` to approve it for 7 days.",
+                        f"Automatic scan failed for skill/plugin bundle at {root}; scan manually first.",
                     )
                 continue
 
