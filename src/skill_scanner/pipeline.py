@@ -95,11 +95,11 @@ def scan_target_detailed(
             and not report.error_message
             and report.verdict != Verdict.ERROR
         ):
-            rec_path = write_receipt(report, cache_dir=cache_dir)
+            rec_path = write_receipt(report, cache_dir=cache_dir, strict=strict)
             report.receipt_path = str(rec_path)
 
         file_manifest = [entry.to_dict() for entry in inventory.files]
-        detected_skills = discover_skill_candidates(staged.root_path)
+        detected_skills = discover_skill_candidates(staged.root_path, inventory=inventory)
         return report, file_manifest, detected_skills
 
 

@@ -71,9 +71,27 @@ def write_receipt(
     cache_dir: Path | None = None,
     ttl_days: int = 7,
     user_approved: bool = False,
+    strict: bool = False,
 ) -> Path:
     """Persist a signed content-hashed receipt for a completed scan report."""
     now = _parse_iso_utc(report.scanned_at)
+    existing = load_receipt(report.bundle_sha256, cache_dir=cache_dir)
+    if (
+        existing is not None
+        and existing.complete
+        and existing.policy_version == POLICY_VERSION
+        and existing.scanner_version == report.scanner_version
+        and existing.strict
+        and not strict
+    ):
+        try:
+            existing_exp = _parse_iso_utc(existing.expires_at)
+        except ValueError:
+            existing_exp = None
+        if existing_exp is not None and now <= existing_exp:
+            # Preserve authority of an unexpired strict decision across ordinary rescans.
+            return _receipt_path(report.bundle_sha256, cache_dir)
+
     expires = now + timedelta(days=ttl_days)
     receipt = Receipt(
         schema_version=1,
@@ -83,6 +101,7 @@ def write_receipt(
         scanner_version=report.scanner_version,
         policy_version=POLICY_VERSION,
         complete=(report.truncated_files == 0 and not report.error_message),
+        strict=strict,
         source=redact_source_url(report.source),
         verdict=str(report.verdict),
         score=report.score,
@@ -178,6 +197,7 @@ def _save_approved_receipt(receipt: Receipt, cache_dir: Path | None) -> Receipt:
         scanner_version=receipt.scanner_version,
         policy_version=receipt.policy_version,
         complete=receipt.complete,
+        strict=receipt.strict,
         source=receipt.source,
         verdict=receipt.verdict,
         score=receipt.score,
@@ -193,6 +213,7 @@ def approve_receipt(
     *,
     force_unsafe: bool = False,
     cache_dir: Path | None = None,
+    now: datetime | None = None,
     is_tty: Callable[[], bool] | None = None,
     prompt_fn: Callable[[str], str] | None = None,
 ) -> tuple[Receipt, int]:
@@ -222,6 +243,16 @@ def approve_receipt(
     if receipt.policy_version != POLICY_VERSION or receipt.scanner_version != __version__:
         raise ApprovalDeniedError(
             "Cannot approve receipt with mismatched policy or scanner version; re-scan target first."
+        )
+
+    current_time = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    try:
+        expires_at = _parse_iso_utc(receipt.expires_at)
+    except ValueError as exc:
+        raise ApprovalDeniedError("Cannot approve receipt with invalid expiry; rescan target first.") from exc
+    if current_time > expires_at:
+        raise ApprovalDeniedError(
+            "Cannot approve expired receipt; run 'skill-scan scan' to rescan the target first."
         )
 
     if receipt.verdict == "PASS":

@@ -152,6 +152,7 @@ class TestReceiptsAndPipeline(unittest.TestCase):
             "scanner_version": __version__,
             "policy_version": POLICY_VERSION,
             "complete": True,
+            "strict": False,
             "source": "/tmp/demo",
             "verdict": "PASS",
             "score": 0,
@@ -172,6 +173,7 @@ class TestReceiptsAndPipeline(unittest.TestCase):
             {**valid, "policy_version": ""},
             {k: v for k, v in valid.items() if k != "policy_version"},
             {**valid, "complete": 1},
+            {**valid, "strict": "yes"},
             {k: v for k, v in valid.items() if k != "complete"},
             {**valid, "user_approved": "false"},
             {k: v for k, v in valid.items() if k != "user_approved"},
@@ -309,6 +311,50 @@ class TestReceiptsAndPipeline(unittest.TestCase):
             self.assertIsNotNone(saved)
             assert saved is not None
             self.assertEqual(saved.source, "https://example.com/skills/demo.zip")
+
+    def test_ordinary_rescan_preserves_strict_receipt_authority_and_rejects_expired_approval(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / "cache"
+            warn_bundle = make_bundle(
+                Path(tmp) / "warn-bundle",
+                {
+                    "SKILL.md": "---\nname: warn-strict\ndescription: Runs shell command.\n---\n",
+                    "scripts/run.py": "import subprocess\nsubprocess.run('echo hi', shell=True)\n",
+                },
+            )
+            strict_report = scan_target(str(warn_bundle), strict=True, cache_dir=cache_dir)
+            self.assertEqual(strict_report.verdict, Verdict.BLOCK)
+            strict_rec = load_receipt(strict_report.bundle_sha256, cache_dir=cache_dir)
+            assert strict_rec is not None
+            self.assertTrue(strict_rec.strict)
+            self.assertEqual(strict_rec.verdict, "BLOCK")
+
+            # Ordinary rescan must preserve existing strict BLOCK authority
+            ordinary_report = scan_target(str(warn_bundle), strict=False, cache_dir=cache_dir)
+            self.assertEqual(ordinary_report.verdict, Verdict.WARN)
+            preserved = load_receipt(ordinary_report.bundle_sha256, cache_dir=cache_dir)
+            assert preserved is not None
+            self.assertTrue(preserved.strict)
+            self.assertEqual(preserved.verdict, "BLOCK")
+
+            status, code, _rec = verify_bundle_receipt(warn_bundle, cache_dir=cache_dir)
+            self.assertEqual((status, code), ("blocked", 20))
+
+            # Expired receipt approval must be rejected and instruct operator to rescan
+            past_expired = datetime.now(timezone.utc) + timedelta(days=30)
+            with self.assertRaises(ApprovalDeniedError) as ctx:
+                approve_receipt(
+                    str(warn_bundle),
+                    force_unsafe=True,
+                    cache_dir=cache_dir,
+                    now=past_expired,
+                    is_tty=lambda: True,
+                    prompt_fn=lambda _msg: "OVERRIDE BLOCK",
+                )
+            self.assertIn("rescan", str(ctx.exception).lower())
+            after = load_receipt(strict_report.bundle_sha256, cache_dir=cache_dir)
+            assert after is not None
+            self.assertFalse(after.user_approved)
 
 
 if __name__ == "__main__":

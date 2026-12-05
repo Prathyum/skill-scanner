@@ -330,6 +330,7 @@ class Receipt:
     approved_at: str | None = None
     policy_version: str = POLICY_VERSION
     complete: bool = True
+    strict: bool = False
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -340,6 +341,7 @@ class Receipt:
             "scanner_version": self.scanner_version,
             "policy_version": self.policy_version,
             "complete": self.complete,
+            "strict": self.strict,
             "source": self.source,
             "verdict": self.verdict,
             "score": self.score,
@@ -371,6 +373,10 @@ class Receipt:
         complete = data.get("complete")
         if not isinstance(complete, bool):
             raise ValueError("Receipt field 'complete' must be a boolean.")
+
+        strict_val = data.get("strict", False)
+        if not isinstance(strict_val, bool):
+            raise ValueError("Receipt field 'strict' must be a boolean.")
 
         user_approved = data.get("user_approved")
         if not isinstance(user_approved, bool):
@@ -407,4 +413,5 @@ class Receipt:
             approved_at=approved_at,
             policy_version=policy_version.strip(),
             complete=complete,
+            strict=strict_val,
         )
