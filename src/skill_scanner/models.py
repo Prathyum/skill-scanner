@@ -3,8 +3,46 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
+import re
+import urllib.parse
+
+POLICY_VERSION = "v1.1"
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def redact_source_url(source: str) -> str:
+    """Strip userinfo, query parameters, and fragments from http(s) URLs; keep local paths intact."""
+    parsed = urllib.parse.urlsplit(source)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+        return source
+    host = parsed.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    try:
+        port = parsed.port
+    except ValueError:
+        port = None
+    netloc = f"{host}:{port}" if port is not None else host
+    return urllib.parse.urlunsplit((parsed.scheme, netloc, parsed.path, "", ""))
+
+
+def _validate_iso_utc(value: object, field_name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"Receipt field '{field_name}' must be a non-empty ISO UTC timestamp.")
+    raw = value.strip()
+    if "T" not in raw and "t" not in raw and " " not in raw:
+        raise ValueError(f"Receipt field '{field_name}' must include time component: {value!r}")
+    normalized = f"{raw[:-1]}+00:00" if raw.endswith("Z") else raw
+    try:
+        dt = datetime.fromisoformat(normalized)
+    except ValueError as exc:
+        raise ValueError(f"Receipt field '{field_name}' is not a valid ISO timestamp: {value!r}") from exc
+    if dt.tzinfo is None or dt.utcoffset() != timedelta(0):
+        raise ValueError(f"Receipt field '{field_name}' must be a UTC timestamp: {value!r}")
+    return raw
 
 
 class Severity(StrEnum):
@@ -250,6 +288,8 @@ class ScanReport:
     truncated_files: int = 0
     receipt_path: str | None = None
     error_message: str | None = None
+    resolved_source: str | None = None
+    resolved_ref: str | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -264,6 +304,8 @@ class ScanReport:
             "truncated_files": self.truncated_files,
             "receipt_path": self.receipt_path,
             "error_message": self.error_message,
+            "resolved_source": self.resolved_source,
+            "resolved_ref": self.resolved_ref,
             "findings": [f.to_dict() for f in self.findings],
             "declared_capabilities": self.declared_capabilities.to_dict(),
             "observed_capabilities": self.observed_capabilities.to_dict(),
@@ -286,6 +328,8 @@ class Receipt:
     score: int
     user_approved: bool = False
     approved_at: str | None = None
+    policy_version: str = POLICY_VERSION
+    complete: bool = True
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -294,6 +338,8 @@ class Receipt:
             "scanned_at": self.scanned_at,
             "expires_at": self.expires_at,
             "scanner_version": self.scanner_version,
+            "policy_version": self.policy_version,
+            "complete": self.complete,
             "source": self.source,
             "verdict": self.verdict,
             "score": self.score,
@@ -303,15 +349,62 @@ class Receipt:
 
     @classmethod
     def from_dict(cls, data: dict[str, object]) -> Receipt:
+        if not isinstance(data, dict):
+            raise ValueError("Receipt payload must be a JSON object.")
+
+        schema_version = data.get("schema_version")
+        if isinstance(schema_version, bool) or not isinstance(schema_version, int) or schema_version != 1:
+            raise ValueError(f"Unsupported or invalid schema_version: {schema_version!r}")
+
+        bundle_sha256 = data.get("bundle_sha256")
+        if not isinstance(bundle_sha256, str) or not _SHA256_HEX_RE.match(bundle_sha256):
+            raise ValueError(f"Invalid bundle_sha256: {bundle_sha256!r}")
+
+        scanner_version = data.get("scanner_version")
+        if not isinstance(scanner_version, str) or not scanner_version.strip():
+            raise ValueError("Receipt field 'scanner_version' must be a non-empty string.")
+
+        policy_version = data.get("policy_version")
+        if not isinstance(policy_version, str) or not policy_version.strip():
+            raise ValueError("Receipt field 'policy_version' must be a non-empty string.")
+
+        complete = data.get("complete")
+        if not isinstance(complete, bool):
+            raise ValueError("Receipt field 'complete' must be a boolean.")
+
+        user_approved = data.get("user_approved")
+        if not isinstance(user_approved, bool):
+            raise ValueError("Receipt field 'user_approved' must be a boolean.")
+
+        source = data.get("source")
+        if not isinstance(source, str) or not source.strip():
+            raise ValueError("Receipt field 'source' must be a non-empty string.")
+
+        verdict = data.get("verdict")
+        if not isinstance(verdict, str) or verdict not in {"PASS", "WARN", "BLOCK"}:
+            raise ValueError(f"Invalid receipt verdict: {verdict!r}")
+
+        score = data.get("score")
+        if isinstance(score, bool) or not isinstance(score, int) or not (0 <= score <= 100):
+            raise ValueError(f"Invalid receipt score: {score!r}")
+
+        scanned_at = _validate_iso_utc(data.get("scanned_at"), "scanned_at")
+        expires_at = _validate_iso_utc(data.get("expires_at"), "expires_at")
+
+        raw_approved_at = data.get("approved_at")
+        approved_at = _validate_iso_utc(raw_approved_at, "approved_at") if raw_approved_at is not None else None
+
         return cls(
-            schema_version=int(data["schema_version"]),  # type: ignore[arg-type]
-            bundle_sha256=str(data["bundle_sha256"]),
-            scanned_at=str(data["scanned_at"]),
-            expires_at=str(data["expires_at"]),
-            scanner_version=str(data["scanner_version"]),
-            source=str(data["source"]),
-            verdict=str(data["verdict"]),
-            score=int(data["score"]),  # type: ignore[arg-type]
-            user_approved=bool(data.get("user_approved", False)),
-            approved_at=str(data["approved_at"]) if data.get("approved_at") else None,
+            schema_version=schema_version,
+            bundle_sha256=bundle_sha256,
+            scanned_at=scanned_at,
+            expires_at=expires_at,
+            scanner_version=scanner_version.strip(),
+            source=source,
+            verdict=verdict,
+            score=score,
+            user_approved=user_approved,
+            approved_at=approved_at,
+            policy_version=policy_version.strip(),
+            complete=complete,
         )

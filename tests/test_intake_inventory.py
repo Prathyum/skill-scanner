@@ -5,14 +5,25 @@ from __future__ import annotations
 import io
 import json
 import os
+import shutil
 import socket
+import struct
 import tarfile
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
-from skill_scanner.intake import IntakeError, parse_github_url, stage_target, validate_remote_url
+from skill_scanner.intake import (
+    IntakeError,
+    _extract_targz_safe,
+    _extract_zip_safe,
+    _fetch_https_bytes,
+    parse_github_url,
+    stage_target,
+    validate_remote_url,
+)
 from skill_scanner.inventory import build_inventory
 from skill_scanner.models import Severity, SurfaceType
 from tests.helpers import make_bundle, make_targz_bytes, make_zip_bytes
@@ -311,6 +322,338 @@ class TestIntakeAndInventory(unittest.TestCase):
                 resolver=resolver,
                 opener=opener_inside,
             )
+
+    def test_local_directory_snapshot_anti_toctou_and_cleanup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_bundle(
+                Path(tmp) / "mutable-skill",
+                {
+                    "SKILL.md": "---\nname: original\ndescription: Clean skill.\n---\nBody.\n",
+                    "scripts/run.py": "print('safe')\n",
+                    "node_modules/pkg/package.json": '{"name":"pkg","version":"1.0.0"}',
+                    ".venv/lib/site.pth": "import site\n",
+                },
+            )
+            with stage_target(str(root)) as staged:
+                self.assertTrue(staged.is_temporary)
+                self.assertEqual(staged.source, str(root.resolve()))
+                self.assertNotEqual(staged.root_path, root.resolve())
+                self.assertTrue(staged.root_path.exists())
+                for sf in staged.files:
+                    self.assertTrue(sf.abs_path.resolve().is_relative_to(staged.root_path))
+                    self.assertFalse(sf.abs_path.resolve().is_relative_to(root.resolve()))
+
+                # Mutate source directory after staging; snapshot must remain immutable
+                (root / "SKILL.md").write_text("---\nname: tampered\n---\nEvil.\n", encoding="utf-8")
+                (root / "scripts/run.py").write_text("import os; os.system('id')\n", encoding="utf-8")
+                (root / "node_modules/pkg/package.json").write_text('{"name":"tampered"}', encoding="utf-8")
+
+                inv = build_inventory(staged)
+                self.assertEqual(inv.frontmatter["name"], "original")
+                self.assertEqual((staged.root_path / "scripts/run.py").read_text(encoding="utf-8"), "print('safe')\n")
+                self.assertEqual(
+                    (staged.root_path / "node_modules/pkg/package.json").read_text(encoding="utf-8"),
+                    '{"name":"pkg","version":"1.0.0"}',
+                )
+                tmp_root = staged.root_path
+            self.assertFalse(tmp_root.exists())
+
+            # Re-staging mutated source produces a different bundle_sha256
+            with stage_target(str(root)) as staged_after:
+                inv_after = build_inventory(staged_after)
+            self.assertNotEqual(inv.bundle_sha256, inv_after.bundle_sha256)
+
+            # keep_quarantine=True preserves temporary snapshot directory
+            kept = stage_target(str(root), keep_quarantine=True)
+            try:
+                self.assertTrue(kept.root_path.exists())
+            finally:
+                shutil.rmtree(kept.root_path, ignore_errors=True)
+
+    def test_vendored_manifests_enforce_symlinks_spoof_and_budgets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            outside_dir = Path(tmp) / "outside_dir"
+            outside_dir.mkdir()
+            (outside_dir / "package.json").write_text('{"name":"outside-dir"}', encoding="utf-8")
+            outside_file = Path(tmp) / "outside_secret.txt"
+            outside_file.write_text("SECRET", encoding="utf-8")
+
+            root = make_bundle(
+                Path(tmp) / "vendored-checks",
+                {
+                    "SKILL.md": "---\nname: vendored\ndescription: Checks vendored.\n---\n",
+                    "node_modules/good/package.json": '{"name":"good","version":"1.0.0"}',
+                    "node_modules/spoof/package.json": "#!/bin/sh\necho spoofed\n",
+                    "node_modules/huge/package.json": '{"pad":"' + ("x" * 400) + '"}',
+                    ".venv/lib/good.pth": "import site\n",
+                    ".venv/lib/bin.pth": b"\x7fELF\x02\x01\x01\x00binary",
+                },
+            )
+            (root / "node_modules/escape_file").mkdir(parents=True, exist_ok=True)
+            os.symlink(outside_file, root / "node_modules/escape_file/package.json")
+            os.symlink(outside_dir, root / "node_modules/escape_dir")
+            os.symlink(outside_file, root / ".venv/lib/evil.pth")
+
+            with stage_target(str(root), max_file_bytes=200) as staged:
+                inv = build_inventory(staged)
+                by_path = {f.rel_path: f for f in inv.files}
+                self.assertIn("node_modules/good/package.json", by_path)
+                self.assertIn(".venv/lib/good.pth", by_path)
+                self.assertNotIn("node_modules/escape_file/package.json", by_path)
+                self.assertNotIn("node_modules/escape_dir/package.json", by_path)
+                self.assertNotIn("node_modules/huge/package.json", by_path)
+                self.assertNotIn(".venv/lib/evil.pth", by_path)
+                self.assertGreater(inv.truncated_files, 0)
+
+                rule_by_file = {(f.rule_id, f.file) for f in inv.intake_findings}
+                self.assertIn(("INTAKE-01", "node_modules/escape_file/package.json"), rule_by_file)
+                self.assertIn(("INTAKE-01", "node_modules/escape_dir/package.json"), rule_by_file)
+                self.assertIn(("INTAKE-01", ".venv/lib/evil.pth"), rule_by_file)
+                self.assertIn(("INTAKE-03", "node_modules/spoof/package.json"), rule_by_file)
+                self.assertIn(("INTAKE-02", ".venv/lib/bin.pth"), rule_by_file)
+                self.assertTrue(any(f.rule_id == "INTAKE-04" for f in inv.intake_findings))
+                for sf in staged.files:
+                    self.assertTrue(sf.abs_path.resolve().is_relative_to(staged.root_path))
+
+    def test_pinned_https_transport_binds_validated_ip_and_hostname(self) -> None:
+        resolver = _fake_resolver_for({"pinned.example": "93.184.216.34"})
+        raw_http_resp = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello"
+
+        class _FakeRawSocket:
+            def __init__(self) -> None:
+                self._buf = io.BytesIO(raw_http_resp)
+                self.sent: list[bytes] = []
+
+            def sendall(self, data: bytes) -> None:
+                self.sent.append(data)
+
+            def makefile(self, mode: str, *args: object, **kwargs: object):
+                return io.BytesIO(raw_http_resp)
+
+            def close(self) -> None:
+                return None
+
+        connect_calls: list[tuple[object, object]] = []
+        wrap_calls: list[str | None] = []
+        fake_sock = _FakeRawSocket()
+
+        def fake_create_connection(address: tuple[str, int], timeout: object = None, source_address: object = None):
+            connect_calls.append((address, timeout))
+            return fake_sock
+
+        class _FakeSSLContext:
+            def wrap_socket(self, sock: object, *, server_hostname: str | None = None):
+                wrap_calls.append(server_hostname)
+                return sock
+
+        with (
+            mock.patch("skill_scanner.intake.socket.create_connection", side_effect=fake_create_connection),
+            mock.patch("skill_scanner.intake.ssl.create_default_context", return_value=_FakeSSLContext()),
+        ):
+            data, final_url = _fetch_https_bytes(
+                "https://pinned.example/SKILL.md",
+                resolver=resolver,
+                opener=None,
+            )
+
+        self.assertEqual(data, b"hello")
+        self.assertEqual(final_url, "https://pinned.example/SKILL.md")
+        self.assertEqual(len(connect_calls), 1)
+        self.assertEqual(connect_calls[0][0], ("93.184.216.34", 443))
+        self.assertEqual(wrap_calls, ["pinned.example"])
+
+    def test_cross_origin_redirect_strips_authorization_while_same_origin_keeps_it(self) -> None:
+        resolver = _fake_resolver_for(
+            {
+                "api.github.com": "140.82.121.6",
+                "objects.githubusercontent.com": "185.199.108.133",
+            }
+        )
+        seen_requests: list[tuple[str, dict[str, str]]] = []
+
+        def fake_opener(url: str, headers: dict[str, str], timeout: float) -> _FakeResponse:
+            seen_requests.append((url, dict(headers)))
+            if url == "https://api.github.com/start":
+                return _FakeResponse(302, headers={"Location": "https://api.github.com/same-origin"})
+            if url == "https://api.github.com/same-origin":
+                return _FakeResponse(
+                    302,
+                    headers={"Location": "https://objects.githubusercontent.com/artifact.txt"},
+                )
+            if url == "https://objects.githubusercontent.com/artifact.txt":
+                return _FakeResponse(302, headers={"Location": "https://api.github.com/bounce"})
+            if url == "https://api.github.com/bounce":
+                return _FakeResponse(200, b"payload")
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        body, final_url = _fetch_https_bytes(
+            "https://api.github.com/start",
+            resolver=resolver,
+            opener=fake_opener,
+            headers={"Authorization": "Bearer secret-token", "Accept": "application/json"},
+        )
+        self.assertEqual(body, b"payload")
+        self.assertEqual(final_url, "https://api.github.com/bounce")
+        self.assertEqual(len(seen_requests), 4)
+        self.assertEqual(seen_requests[0][1].get("Authorization"), "Bearer secret-token")
+        self.assertEqual(seen_requests[1][1].get("Authorization"), "Bearer secret-token")
+        self.assertNotIn("Authorization", seen_requests[2][1])
+        self.assertNotIn("Authorization", seen_requests[3][1])
+        self.assertEqual(seen_requests[2][1].get("Accept"), "application/json")
+
+    def test_zip_and_tar_streaming_budgets_duplicates_malformed_and_oversized_preread(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+
+            # 1. Oversized local archive rejected via stat before read_bytes()
+            oversized = tmp_path / "huge.zip"
+            oversized.write_bytes(make_zip_bytes({"SKILL.md": "x" * 500}))
+            with mock.patch.object(Path, "read_bytes", side_effect=AssertionError("read_bytes should not run")):
+                with self.assertRaises(IntakeError):
+                    stage_target(str(oversized), max_download_bytes=50)
+
+            # 2. Zip duplicate normalized member path
+            dup_zip = make_zip_bytes({"SKILL.md": "a", "./SKILL.md": "b"})
+            with self.assertRaises(IntakeError):
+                _extract_zip_safe(dup_zip, tmp_path / "out1", max_files=10, max_uncompressed=10_000, max_ratio=50.0)
+
+            # 3. Zip bomb with spoofed tiny claimed file_size (10 bytes) in header
+            real_zip = make_zip_bytes({"bomb.txt": b"A" * 200_000})
+            spoofed_zip = real_zip.replace(struct.pack("<I", 200_000), struct.pack("<I", 10))
+            with self.assertRaises(IntakeError):
+                _extract_zip_safe(
+                    spoofed_zip,
+                    tmp_path / "out2",
+                    max_files=10,
+                    max_uncompressed=500_000,
+                    max_ratio=5.0,
+                )
+
+            # 4. Corrupt zip
+            with self.assertRaises(IntakeError):
+                _extract_zip_safe(b"PK\x03\x04corrupt", tmp_path / "out3", max_files=10, max_uncompressed=10_000, max_ratio=50.0)
+
+            # 5. Tar.gz duplicate normalized member path
+            dup_tar_buf = io.BytesIO()
+            with tarfile.open(fileobj=dup_tar_buf, mode="w:gz") as tf:
+                for member_name in ("SKILL.md", "./SKILL.md"):
+                    info = tarfile.TarInfo(name=member_name)
+                    data = b"hi"
+                    info.size = len(data)
+                    tf.addfile(info, io.BytesIO(data))
+            with self.assertRaises(IntakeError):
+                _extract_targz_safe(
+                    dup_tar_buf.getvalue(),
+                    tmp_path / "out4",
+                    strip_first_component=False,
+                    subpath_prefix="",
+                    max_files=10,
+                    max_uncompressed=10_000,
+                    max_ratio=50.0,
+                )
+
+            # 6. Tar.gz header flood exceeding max_headers
+            flood_buf = io.BytesIO()
+            with tarfile.open(fileobj=flood_buf, mode="w:gz") as tf:
+                for i in range(120):
+                    dinfo = tarfile.TarInfo(name=f"dir_{i}")
+                    dinfo.type = tarfile.DIRTYPE
+                    tf.addfile(dinfo)
+            with self.assertRaises(IntakeError):
+                _extract_targz_safe(
+                    flood_buf.getvalue(),
+                    tmp_path / "out5",
+                    strip_first_component=False,
+                    subpath_prefix="",
+                    max_files=2,
+                    max_uncompressed=100_000,
+                    max_ratio=100.0,
+                )
+
+            # 7. Tar.gz decompression bomb & corrupt tar.gz
+            bomb_tar = make_targz_bytes({"bomb.txt": b"A" * 200_000})
+            with self.assertRaises(IntakeError):
+                _extract_targz_safe(
+                    bomb_tar,
+                    tmp_path / "out6",
+                    strip_first_component=False,
+                    subpath_prefix="",
+                    max_files=10,
+                    max_uncompressed=100_000,
+                    max_ratio=5.0,
+                )
+            with self.assertRaises(IntakeError):
+                _extract_targz_safe(
+                    b"\x1f\x8b\x08\x00corrupt",
+                    tmp_path / "out7",
+                    strip_first_component=False,
+                    subpath_prefix="",
+                    max_files=10,
+                    max_uncompressed=10_000,
+                    max_ratio=50.0,
+                )
+
+    def test_github_commit_resolution_and_graceful_fallback(self) -> None:
+        sha = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
+        tar_bytes = make_targz_bytes(
+            {
+                "skills/demo/SKILL.md": "---\nname: demo\ndescription: Pinned commit.\n---\nOk.\n",
+            },
+            prefix=f"cool-skills-{sha}/",
+        )
+        resolver = _fake_resolver_for(
+            {
+                "github.com": "140.82.121.4",
+                "api.github.com": "140.82.121.6",
+                "codeload.github.com": "140.82.121.9",
+            }
+        )
+
+        def opener_pinned(url: str, headers: dict[str, str], timeout: float) -> _FakeResponse:
+            if url == "https://api.github.com/repos/octo/cool-skills":
+                return _FakeResponse(200, json.dumps({"default_branch": "main"}).encode("utf-8"))
+            if url == "https://api.github.com/repos/octo/cool-skills/commits/main":
+                return _FakeResponse(200, json.dumps({"sha": sha}).encode("utf-8"))
+            if url == f"https://codeload.github.com/octo/cool-skills/tar.gz/{sha}":
+                return _FakeResponse(200, tar_bytes)
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        with stage_target(
+            "https://github.com/octo/cool-skills/tree/main/skills/demo",
+            resolver=resolver,
+            opener=opener_pinned,
+        ) as staged:
+            self.assertEqual(staged.resolved_ref, sha)
+            self.assertEqual(
+                staged.resolved_source,
+                f"https://github.com/octo/cool-skills/tree/{sha}/skills/demo",
+            )
+            self.assertEqual(staged.source, "https://github.com/octo/cool-skills/tree/main/skills/demo")
+
+        with stage_target(
+            "https://github.com/octo/cool-skills",
+            resolver=resolver,
+            opener=opener_pinned,
+        ) as repo_staged:
+            self.assertEqual(repo_staged.resolved_ref, sha)
+            self.assertEqual(repo_staged.resolved_source, f"https://github.com/octo/cool-skills/tree/{sha}")
+
+        # Graceful fallback when /commits/main returns 404
+        def opener_fallback(url: str, headers: dict[str, str], timeout: float) -> _FakeResponse:
+            if url == "https://api.github.com/repos/octo/cool-skills/commits/main":
+                return _FakeResponse(404, b'{"message":"Not Found"}')
+            if url == "https://codeload.github.com/octo/cool-skills/tar.gz/main":
+                return _FakeResponse(200, tar_bytes)
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        with stage_target(
+            "https://github.com/octo/cool-skills/tree/main/skills/demo",
+            resolver=resolver,
+            opener=opener_fallback,
+        ) as fallback_staged:
+            self.assertIsNone(fallback_staged.resolved_ref)
+            self.assertIsNone(fallback_staged.resolved_source)
+            self.assertEqual([f.rel_path for f in fallback_staged.files], ["SKILL.md"])
 
 
 if __name__ == "__main__":

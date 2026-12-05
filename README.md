@@ -28,7 +28,7 @@ Paste any public GitHub skill URL or drop a local folder at **[prathyum.com/skil
 - **Risk dossier:** Score (`0-100`), clickable severity filters, dynamic capability diffs, and `CRITICAL`-first findings.
 - **Selective `.zip` cleaning:** Pick clean skills from multi-skill repos, strip hooks/rules/binaries, preview diffs, and download a re-scanned `.zip`.
 - **Portable exports:** Print/PDF, HTML, Markdown, SARIF `2.1.0`, or raw JSON.
-- **In-memory & strict CSP:** Nothing writes to server disk, zero `innerHTML`, and clean URLs via `sessionStorage`.
+- **Ephemeral staging & strict CSP:** Uploads stage briefly in isolated temporary storage during inspection and delete automatically once finished, `sessionStorage` strips bulky exports while keeping clean URLs, and the UI runs with zero `innerHTML` and strict CSP.
 
 ## Quick start (CLI)
 
@@ -141,11 +141,13 @@ uv run skill-scan install-adapter --target claude-skill --dry-run
 - `antigravity-skill` and `claude-skill` install a standalone `SKILL.md` to `~/.agents/skills/skill-scanner` (Antigravity / Codex CLI) or `~/.claude/skills/skill-scanner` (Claude Code / OpenCode).
 - For Claude Code hooks, copy [`adapters/claude-code/hooks.example.json`](adapters/claude-code/hooks.example.json) into your hooks config and point `<skill-scanner-bin>` at your binary path.
 
-### Trust tiers (PreToolUse)
+### Trust tiers and receipt model (`PreToolUse`)
 
-1. **Always trusted (`~/.config/skill-scan/policy.json` and built-ins):** Built-in Antigravity skills (`~/.gemini/antigravity/builtin/`) and paths listed under `trusted_paths` pass without prompts across updates.
-2. **Receipt-gated (`PASS` or approved `WARN`):** Unlisted skills run while files match a valid 7-day SHA-256 receipt in `~/.cache/skill-scan/receipts/`. Editing any file or hitting the 7-day limit triggers a re-scan.
-3. **Blocked (`BLOCK`):** Any bundle with a `BLOCK` receipt is denied (exit `20`) until you remove it, strip unsafe sidecars with `install-safe`, add it to `policy.json`, or explicitly override in an interactive terminal (`approve --force-unsafe`).
+Supported hook events (`PreToolUse` on Antigravity `toolCall` and Claude Code `tool_name` for file reads/edits and shell commands) evaluate paths across `~/.agents/`, `~/.claude/`, `~/.gemini/config/plugins/`, `~/.config/opencode/skills/`, and workspace customization folders.
+
+1. **Always trusted (`~/.config/skill-scan/policy.json` and built-ins):** Built-in Antigravity skills (`~/.gemini/antigravity/builtin/`) and paths listed under `trusted_paths` pass without prompts across updates. Direct, unchained invocations of `skill-scan`, `uv run skill-scan`, or `python -m skill_scanner.cli` are recognized without tripping recursive prompts.
+2. **Receipt-gated (`PASS` or approved `WARN`):** Unlisted skills run while files match an unexpired (7-day), **complete** receipt in `~/.cache/skill-scan/receipts/` bound to the exact `bundle_sha256`, `scanner_version`, and `policy_version`. Truncated scans never generate usable receipts, any file change or policy upgrade requires a re-scan, and receipt security relies on local OS file permissions.
+3. **Blocked (`BLOCK`):** Any bundle with a `BLOCK` receipt denies tool access (exit `20`), and a `BLOCK` finding on any nested child skill overrides a parent plugin's receipt until removed, cleaned via `install-safe`, trusted in `policy.json`, or approved interactively (`approve --force-unsafe`).
 
 Example `~/.config/skill-scan/policy.json`:
 

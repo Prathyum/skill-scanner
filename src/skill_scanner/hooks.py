@@ -1,4 +1,20 @@
-"""Precision PreToolUse hook evaluator for Antigravity and Claude Code."""
+"""Precision PreToolUse hook evaluator for Antigravity and Claude Code.
+
+Supported harness event formats:
+- ``antigravity``: expects ``{"toolCall": {"name": <tool>, "args": <dict>}, "cwd": <optional str>}``
+  and returns ``{"decision": "allow" | "deny" | "force_ask", "reason"?: str}``.
+- ``claude-code``: expects ``{"tool_name": <tool>, "tool_input": <dict>, "cwd": <optional str>}``
+  and returns ``{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow" | "deny" | "ask", ...}}``.
+
+Inspected tool classes and roots:
+- ``_FILE_TOOLS``: inspects ``file_path``, ``Path``, ``TargetFile``, and ``AbsolutePath`` targets.
+- ``_CMD_TOOLS``: inspects ``command`` and ``CommandLine`` shell invocations, allowing only
+  verified standalone ``skill-scan`` / ``skill_scanner.cli`` invocations while checking
+  referenced bundle paths and install patterns.
+- ``_known_customization_roots`` plus upward ``SKILL.md`` / plugin manifest discovery:
+  every existing candidate root must be verified (any ``blocked`` root denies immediately;
+  any unverified or erroring root triggers ``force_ask`` / ``ask``).
+"""
 
 from __future__ import annotations
 
@@ -35,10 +51,72 @@ _INSTALL_PATTERNS = (
     re.compile(r"\b(?:curl|wget)\b[^\n]*(?:/skills/|/plugins/|SKILL\.md)", re.IGNORECASE),
     re.compile(r"\bgit\s+clone\b[^\n]*(?:skills|plugins)", re.IGNORECASE),
 )
-_SELF_SCANNER_CMD_RE = re.compile(
-    r"(?:^|\s|['\"/])(?:skill-scan|skill_scanner\.cli)\b",
-    re.IGNORECASE,
-)
+_SHELL_META_TOKENS = (";", "&&", "||", "|", "`", "$(", "\n", "\r", ">", "<", "\x00")
+_PYTHON_BIN_RE = re.compile(r"^python(?:\d+(?:\.\d+)*)?$", re.IGNORECASE)
+_UV_RUN_VALUE_FLAGS = {
+    "--project",
+    "--directory",
+    "-C",
+    "--python",
+    "-p",
+    "--package",
+    "--env-file",
+    "--group",
+    "--only-group",
+    "--extra",
+    "--color",
+    "--cache-dir",
+    "--python-preference",
+    "--python-fetch",
+}
+
+
+def _is_python_module_scanner(tokens: list[str]) -> bool:
+    return (
+        len(tokens) >= 3
+        and bool(_PYTHON_BIN_RE.match(Path(tokens[0]).name))
+        and tokens[1] == "-m"
+        and tokens[2] == "skill_scanner.cli"
+    )
+
+
+def _is_recognized_scanner_command(cmd: str) -> bool:
+    """Return True only for direct, unchained invocations of skill-scan or skill_scanner.cli."""
+    if not cmd or any(meta in cmd for meta in _SHELL_META_TOKENS):
+        return False
+
+    try:
+        tokens = shlex.split(cmd)
+    except ValueError:
+        return False
+
+    if not tokens:
+        return False
+    if any(tok == "&" or tok.endswith("&") for tok in tokens):
+        return False
+
+    exe_name = Path(tokens[0]).name
+    if exe_name == "skill-scan":
+        return True
+    if _is_python_module_scanner(tokens):
+        return True
+
+    if exe_name == "uv" and len(tokens) >= 3 and tokens[1] == "run":
+        idx = 2
+        while idx < len(tokens) and tokens[idx].startswith("-"):
+            flag = tokens[idx]
+            if flag == "--":
+                idx += 1
+                break
+            idx += 1
+            if "=" not in flag and flag in _UV_RUN_VALUE_FLAGS and idx < len(tokens):
+                idx += 1
+        if idx >= len(tokens):
+            return False
+        rest = tokens[idx:]
+        return Path(rest[0]).name == "skill-scan" or _is_python_module_scanner(rest)
+
+    return False
 
 
 @dataclass
@@ -183,21 +261,37 @@ def _check_roots_receipts(
             "Staging or creating a new skill/plugin path. Confirm action and run skill-scan once written.",
         )
 
-    verified = False
+    first_failure: tuple[Literal["force_ask"], str] | None = None
+    verified_count = 0
+
     for root in existing_roots:
         try:
             status, _code, _rec = verify_bundle_receipt(root, cache_dir=cache_dir)
         except IntakeError:
-            return "force_ask", f"Could not verify skill/plugin bundle at {root}; scan manually first."
+            if first_failure is None:
+                first_failure = (
+                    "force_ask",
+                    f"Could not verify skill/plugin bundle at {root}; scan manually first.",
+                )
+            continue
+
         if status == "blocked":
             return (
                 "deny",
                 f"Blocked by skill-scan (BLOCK receipt) for {root}. Inspect findings before proceeding.",
             )
         if status == "verified":
-            verified = True
+            verified_count += 1
+        elif first_failure is None:
+            first_failure = (
+                "force_ask",
+                f"Unverified external skill/plugin at '{root}'. Run skill-scan scan '{root}' first.",
+            )
 
-    if verified:
+    if first_failure is not None:
+        return first_failure
+
+    if verified_count == len(existing_roots) and verified_count > 0:
         return "allow", ""
 
     primary = existing_roots[-1]
@@ -269,7 +363,7 @@ def evaluate_hook(
             return _format_decision(harness, "allow")
         cmd = raw_cmd.strip()
 
-        if _SELF_SCANNER_CMD_RE.search(cmd):
+        if _is_recognized_scanner_command(cmd):
             return _format_decision(harness, "allow")
 
         try:

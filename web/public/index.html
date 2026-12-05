@@ -15,8 +15,8 @@
   <meta name="twitter:title" content="skill-scanner | Inspect AI agent skills before they run">
   <meta name="twitter:description" content="Audit agent skills for prompt injection, hidden Unicode, hooks, and unsafe scripts, then download a verified clean .zip.">
   <link rel="icon" href="/skill-scanner/favicon.svg?v=2" type="image/svg+xml">
-  <link rel="stylesheet" href="/skill-scanner/styles.css?v=8">
-  <script src="/skill-scanner/app.js?v=8" defer></script>
+  <link rel="stylesheet" href="/skill-scanner/styles.css?v=9">
+  <script src="/skill-scanner/app.js?v=9" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -49,8 +49,8 @@
 
     <section class="intake-card" id="intake-card" aria-label="Quarantine scan input">
       <div class="intake-tabs" role="tablist" aria-label="Input source mode">
-        <button type="button" class="tab-btn is-active" id="tab-url" role="tab" aria-selected="true" aria-controls="panel-url">GitHub or HTTPS URL</button>
-        <button type="button" class="tab-btn" id="tab-upload" role="tab" aria-selected="false" aria-controls="panel-upload">Folder or archive</button>
+        <button type="button" class="tab-btn is-active" id="tab-url" role="tab" aria-selected="true" aria-controls="panel-url" tabindex="0">GitHub or HTTPS URL</button>
+        <button type="button" class="tab-btn" id="tab-upload" role="tab" aria-selected="false" aria-controls="panel-upload" tabindex="-1">Folder or archive</button>
       </div>
 
       <div class="tab-panel" id="panel-url" role="tabpanel" aria-labelledby="tab-url">
@@ -74,7 +74,7 @@
               <input type="checkbox" id="url-strict-checkbox">
               <span>Strict mode</span>
             </label>
-            <span class="retention-note">In-memory · nothing saved</span>
+            <span class="retention-note">Isolated temp staging · deleted immediately</span>
           </div>
         </form>
       </div>
@@ -92,6 +92,7 @@
             <input type="file" id="file-input" multiple accept=".zip,.tar.gz,.tgz,.md,.txt,.py,.sh,.bash,.zsh,.js,.mjs,.cjs,.ts,.json,.yaml,.yml,.toml" hidden>
           </div>
         </div>
+        <p class="retention-note upload-retention-note">Isolated temp staging · deleted immediately</p>
 
         <div class="staged-bar is-hidden" id="staged-upload-bar">
           <div class="staged-meta">
@@ -162,7 +163,9 @@
       </div>
     </section>
 
-    <section class="dossier is-hidden" id="report-dossier" aria-live="polite" aria-label="Security scan dossier">
+    <div id="scan-status-announcer" class="sr-only" role="status" aria-live="polite"></div>
+
+    <section class="dossier is-hidden" id="report-dossier" aria-label="Security scan dossier">
       <article class="verdict-sheet" id="verdict-sheet">
         <div class="verdict-top">
           <div class="verdict-identity">
@@ -171,8 +174,9 @@
               <span class="exit-badge mono-text" id="report-exit-badge">Exit 0</span>
               <span class="strict-badge mono-text is-hidden" id="report-strict-badge">Strict</span>
             </div>
-            <h2 class="dossier-title" id="report-title">Scan report</h2>
+            <h2 class="dossier-title" id="report-title" tabindex="-1">Scan report</h2>
             <p class="dossier-purpose" id="report-purpose"></p>
+            <p class="verdict-scope-note is-hidden" id="verdict-scope-note">Static inspection only — checks bundle files in memory without executing code.</p>
           </div>
 
           <div class="score-panel">
@@ -230,6 +234,8 @@
           </div>
         </dl>
 
+        <p class="coverage-note is-hidden" id="coverage-note"></p>
+
         <div class="export-bar" aria-label="Report exports and sanitization actions">
           <div class="export-group">
             <button type="button" class="btn btn-secondary" id="export-print-btn">Print / PDF</button>
@@ -244,7 +250,10 @@
               </div>
             </details>
           </div>
-          <button type="button" class="btn btn-primary is-hidden" id="jump-sanitize-btn">Clean to .zip</button>
+          <div class="export-actions-right">
+            <button type="button" class="btn btn-quiet" id="clear-report-btn">Clear report</button>
+            <button type="button" class="btn btn-primary is-hidden" id="jump-sanitize-btn">Clean to .zip</button>
+          </div>
         </div>
       </article>
 
@@ -316,6 +325,11 @@
           </div>
         </div>
 
+        <div class="reupload-recovery-bar is-hidden" id="reupload-recovery-bar" role="status">
+          <span class="reupload-recovery-text">Local files aren't saved across page refreshes. Re-upload your folder or archive to build a clean .zip.</span>
+          <button type="button" class="btn btn-secondary btn-compact" id="reupload-recover-btn">Re-upload files</button>
+        </div>
+
         <div class="clean-action-bar">
           <div class="sanitize-inputs">
             <div class="field-group is-hidden" id="sanitize-select-wrap">
@@ -336,6 +350,9 @@
         <div class="alert-banner is-hidden" id="sanitize-alert" role="alert" aria-live="polite">
           <strong class="alert-title" id="sanitize-alert-title">Sanitize notice</strong>
           <p class="alert-body" id="sanitize-alert-body"></p>
+          <div class="alert-actions is-hidden" id="sanitize-alert-actions">
+            <button type="button" class="btn btn-secondary btn-compact" id="sanitize-rescan-btn">Run fresh scan</button>
+          </div>
         </div>
         <div id="sanitize-result" class="sanitize-result is-hidden"></div>
       </section>
@@ -368,8 +385,8 @@
 
       <section class="panel-card deepdive-section" aria-label="Inspected files and review notes">
         <div class="deepdive-tabs" role="tablist" aria-label="Inspection views">
-          <button type="button" class="tab-btn is-active" id="subtab-files" role="tab" aria-selected="true" aria-controls="subpanel-files">Files (<span id="files-tab-count">0</span>)</button>
-          <button type="button" class="tab-btn" id="subtab-brief" role="tab" aria-selected="false" aria-controls="subpanel-brief">Review notes</button>
+          <button type="button" class="tab-btn is-active" id="subtab-files" role="tab" aria-selected="true" aria-controls="subpanel-files" tabindex="0">Files (<span id="files-tab-count">0</span>)</button>
+          <button type="button" class="tab-btn" id="subtab-brief" role="tab" aria-selected="false" aria-controls="subpanel-brief" tabindex="-1">Review notes</button>
         </div>
 
         <div class="subpanel" id="subpanel-files" role="tabpanel" aria-labelledby="subtab-files">

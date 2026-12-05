@@ -44,9 +44,9 @@ class TestCapabilitiesAndVerdict(unittest.TestCase):
             )
             with stage_target(str(root)) as staged:
                 inv = build_inventory(staged)
-            findings, obs = run_all_analyzers(inv)
-            declared = extract_declared_capabilities(inv)
-            diff_items, cap_findings = diff_capabilities(declared, obs, inv)
+                findings, obs = run_all_analyzers(inv)
+                declared = extract_declared_capabilities(inv)
+                diff_items, cap_findings = diff_capabilities(declared, obs, inv)
             self.assertEqual(cap_findings, [])
             all_findings = findings + cap_findings
             score = compute_score(all_findings)
@@ -72,9 +72,9 @@ class TestCapabilitiesAndVerdict(unittest.TestCase):
             )
             with stage_target(str(root)) as staged:
                 inv = build_inventory(staged)
-            findings, obs = run_all_analyzers(inv)
-            declared = extract_declared_capabilities(inv)
-            diff_items, cap_findings = diff_capabilities(declared, obs, inv)
+                findings, obs = run_all_analyzers(inv)
+                declared = extract_declared_capabilities(inv)
+                diff_items, cap_findings = diff_capabilities(declared, obs, inv)
             self.assertTrue(any(f.rule_id == "CAP-01" for f in cap_findings))
             net_row = next(d for d in diff_items if d.dimension == "Network Access")
             self.assertEqual(net_row.status, "mismatch")
@@ -90,10 +90,10 @@ class TestCapabilitiesAndVerdict(unittest.TestCase):
             )
             with stage_target(str(root)) as staged:
                 inv = build_inventory(staged)
-            findings, obs = run_all_analyzers(inv)
-            declared = extract_declared_capabilities(inv)
-            diff_items, cap_findings = diff_capabilities(declared, obs, inv)
-            brief = build_review_brief(inv, findings + cap_findings, diff_items)
+                findings, obs = run_all_analyzers(inv)
+                declared = extract_declared_capabilities(inv)
+                diff_items, cap_findings = diff_capabilities(declared, obs, inv)
+                brief = build_review_brief(inv, findings + cap_findings, diff_items)
             self.assertNotIn("\u202e", brief.declared_summary)
             for ex in brief.sanitized_excerpts:
                 self.assertFalse(any(0xE0000 <= ord(ch) <= 0xE007F for ch in ex["text"]))
@@ -157,8 +157,8 @@ class TestCapabilitiesAndVerdict(unittest.TestCase):
             )
             with stage_target(str(md_only)) as s1:
                 inv1 = build_inventory(s1)
-            _f1, obs1 = run_all_analyzers(inv1)
-            diff1, _cf1 = diff_capabilities(extract_declared_capabilities(inv1), obs1, inv1)
+                _f1, obs1 = run_all_analyzers(inv1)
+                diff1, _cf1 = diff_capabilities(extract_declared_capabilities(inv1), obs1, inv1)
             by_dim1 = {d.dimension: d for d in diff1}
             self.assertEqual(by_dim1["Scripts & Code"].declared, "Markdown only")
             self.assertEqual(by_dim1["Scripts & Code"].observed, "None (0 scripts)")
@@ -181,8 +181,8 @@ class TestCapabilitiesAndVerdict(unittest.TestCase):
             )
             with stage_target(str(rich_skill)) as s2:
                 inv2 = build_inventory(s2)
-            _f2, obs2 = run_all_analyzers(inv2)
-            diff2, _cf2 = diff_capabilities(extract_declared_capabilities(inv2), obs2, inv2)
+                _f2, obs2 = run_all_analyzers(inv2)
+                diff2, _cf2 = diff_capabilities(extract_declared_capabilities(inv2), obs2, inv2)
             by_dim2 = {d.dimension: d for d in diff2}
             self.assertEqual(by_dim2["Scripts & Code"].declared, "Scripts referenced")
             self.assertIn("scripts/helper.py", by_dim2["Scripts & Code"].observed)

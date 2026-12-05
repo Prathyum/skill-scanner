@@ -3,19 +3,34 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import re
 import socket
 import tempfile
+import threading
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 from fastapi.testclient import TestClient
 
+from skill_scanner.models import (
+    DeclaredCapabilities,
+    Finding,
+    ObservedCapabilities,
+    ReviewBrief,
+    ScanReport,
+    Severity,
+    Verdict,
+)
 from tests.helpers import make_targz_bytes, make_zip_bytes
-from web.api.index import app, rate_limiter
-from web.api.security import CONTENT_SECURITY_POLICY
+from web.api import index as web_index
+from web.api import scanner_service
+from web.api.index import app, rate_limiter, scan_limiter
+from web.api.scanner_service import build_scan_response
+from web.api.security import CONTENT_SECURITY_POLICY, UPLOAD_MULTIPART_OVERHEAD_BYTES
 
 
 class _FakeHTTPResponse:
@@ -43,17 +58,24 @@ def _public_dns_resolver(host: str, port: int, type: int = 0) -> list[object]:  
 class WebApiTests(unittest.TestCase):
     def setUp(self) -> None:
         rate_limiter.reset()
+        scan_limiter.reset()
         self._orig_resolver = app.state.url_resolver
         self._orig_opener = app.state.url_opener
         self._orig_env = {
             k: os.environ.get(k)
-            for k in ("SKILL_SCANNER_MAX_UPLOAD_BYTES", "SKILL_SCANNER_RATE_LIMIT_RPM", "VERCEL")
+            for k in (
+                "SKILL_SCANNER_MAX_UPLOAD_BYTES",
+                "SKILL_SCANNER_RATE_LIMIT_RPM",
+                "SKILL_SCANNER_MAX_CONCURRENT_SCANS",
+                "VERCEL",
+            )
         }
         os.environ["SKILL_SCANNER_RATE_LIMIT_RPM"] = "0"
         self.client = TestClient(app)
 
     def tearDown(self) -> None:
         rate_limiter.reset()
+        scan_limiter.reset()
         app.state.url_resolver = self._orig_resolver
         app.state.url_opener = self._orig_opener
         for k, v in self._orig_env.items():
@@ -133,9 +155,19 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(report["exit_code"], 0)
         self.assertEqual(report["source"], target_url)
         self.assertIsNone(report["receipt_path"])
-        self.assertEqual(body["exports"]["sarif"]["version"], "2.1.0")
-        self.assertIn("Skill Scan Report", body["exports"]["markdown"])
+        self.assertIn("resolved_source", report)
+        self.assertIn("resolved_ref", report)
+        self.assertNotIn("exports", body)
+        self.assertEqual(body["exports_available"], ["markdown", "sarif", "json", "html"])
         self.assertTrue(any("codeload.github.com/owner/repo/tar.gz/main" in u for u in seen_urls))
+
+        sarif_export = self.client.post("/api/export", json={"report": report, "format": "sarif"})
+        self.assertEqual(sarif_export.status_code, 200)
+        self.assertEqual(sarif_export.json()["sarif"]["version"], "2.1.0")
+
+        md_export = self.client.post("/api/export", json={"report": report, "format": "markdown"})
+        self.assertEqual(md_export.status_code, 200)
+        self.assertIn("Skill Scan Report", md_export.json()["content"])
 
     def test_scan_upload_files_folder_zip_and_security_guards(self) -> None:
         tmp_dir = Path(tempfile.gettempdir())
@@ -286,7 +318,13 @@ class WebApiTests(unittest.TestCase):
         conflict = self.client.post("/api/sanitize/upload", files=files, data={"paths": paths})
         self.assertEqual(conflict.status_code, 409)
         self.assertEqual(conflict.json()["code"], "multiple_skills")
-        self.assertEqual(conflict.json()["available_skills"], ["alpha", "beta"])
+        self.assertEqual(
+            conflict.json()["available_skills"],
+            [
+                {"id": "skills/alpha", "subpath": "skills/alpha", "slug": "alpha", "declared_name": "alpha"},
+                {"id": "skills/beta", "subpath": "skills/beta", "slug": "beta", "declared_name": "beta"},
+            ],
+        )
 
         selected = self.client.post(
             "/api/sanitize/upload",
@@ -395,6 +433,407 @@ class WebApiTests(unittest.TestCase):
         index_html = Path("web/public/index.html").read_text(encoding="utf-8")
         self.assertIsNone(re.search(r"<script(?![^>]*\bsrc=)[^>]*>", index_html, re.IGNORECASE))
         self.assertNotIn("<style", index_html.lower())
+
+    def test_early_content_length_413_before_upload_parsing(self) -> None:
+        os.environ["SKILL_SCANNER_MAX_UPLOAD_BYTES"] = "65536"
+        oversized = b"B" * (65_536 + UPLOAD_MULTIPART_OVERHEAD_BYTES + 1024)
+
+        with mock.patch.object(
+            web_index,
+            "stage_uploads",
+            side_effect=AssertionError("stage_uploads must not run on early Content-Length 413"),
+        ):
+            for path in ("/api/scan/upload", "/skill-scanner/api/sanitize/upload"):
+                with self.subTest(path=path):
+                    resp = self.client.post(
+                        path,
+                        files=[("files", ("big.md", oversized, "text/markdown"))],
+                        data={"paths": ["SKILL.md"]},
+                    )
+                    self.assertEqual(resp.status_code, 413)
+                    self.assertEqual(resp.json()["code"], "payload_too_large")
+                    self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
+                    self.assertEqual(resp.headers.get("Content-Security-Policy"), CONTENT_SECURITY_POLICY)
+
+    def test_concurrency_limit_returns_503_and_retry_after(self) -> None:
+        os.environ["SKILL_SCANNER_MAX_CONCURRENT_SCANS"] = "1"
+        entered = threading.Event()
+        release = threading.Event()
+        orig_run_scan = web_index.run_scan_sync
+
+        def blocking_scan(*args, **kwargs):
+            entered.set()
+            release.wait(timeout=5.0)
+            return orig_run_scan(*args, **kwargs)
+
+        first_result: dict[str, int] = {}
+
+        def run_first() -> None:
+            resp = self.client.post("/api/scan/demo/clean")
+            first_result["status"] = resp.status_code
+
+        with mock.patch.object(web_index, "run_scan_sync", side_effect=blocking_scan):
+            worker_thread = threading.Thread(target=run_first, daemon=True)
+            worker_thread.start()
+            self.assertTrue(entered.wait(timeout=3.0))
+
+            second = self.client.post("/api/scan/demo/clean")
+            self.assertEqual(second.status_code, 503)
+            self.assertEqual(second.json()["code"], "service_unavailable")
+            self.assertEqual(second.headers.get("Retry-After"), "2")
+
+            release.set()
+            worker_thread.join(timeout=5.0)
+
+        self.assertEqual(first_result.get("status"), 200)
+        self.assertEqual(scan_limiter.active_count, 0)
+        after = self.client.post("/api/scan/demo/clean")
+        self.assertEqual(after.status_code, 200)
+
+    def test_worker_lifetime_tmp_dir_cleanup_survives_timeout(self) -> None:
+        target_seen: dict[str, object] = {}
+        worker_done = threading.Event()
+        allow_worker_exit = threading.Event()
+
+        def slow_scan(target: str, **kwargs):
+            del kwargs
+            target_path = Path(target)
+            target_seen["path"] = target_path
+            allow_worker_exit.wait(timeout=2.0)
+            target_seen["exists_after_timeout"] = target_path.exists()
+            worker_done.set()
+            return {"ok": True}
+
+        with (
+            mock.patch.object(web_index, "SCAN_TIMEOUT_SECONDS", 0.05),
+            mock.patch.object(web_index, "run_scan_sync", side_effect=slow_scan),
+        ):
+            resp = self.client.post(
+                "/api/scan/upload",
+                files=[("files", ("SKILL.md", b"---\nname: slow\ndescription: Slow.\n---\n", "text/markdown"))],
+                data={"paths": ["SKILL.md"]},
+            )
+            self.assertEqual(resp.status_code, 504)
+            self.assertEqual(resp.json()["code"], "scan_timeout")
+            allow_worker_exit.set()
+            self.assertTrue(worker_done.wait(timeout=3.0))
+
+        # Allow worker thread's finally block to complete cleanup
+        deadline_event = threading.Event()
+        for _ in range(50):
+            if scan_limiter.active_count == 0 and not Path(str(target_seen["path"])).exists():
+                break
+            deadline_event.wait(0.02)
+
+        self.assertTrue(target_seen.get("exists_after_timeout"))
+        self.assertFalse(Path(str(target_seen["path"])).exists())
+        self.assertEqual(scan_limiter.active_count, 0)
+
+    def test_url_dns_validation_runs_inside_bounded_timeout(self) -> None:
+        def slow_resolver(host: str, port: int, type: int = 0):
+            del host, port, type
+            threading.Event().wait(0.25)
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
+
+        app.state.url_resolver = slow_resolver
+        with mock.patch.object(web_index, "SCAN_TIMEOUT_SECONDS", 0.05):
+            resp = self.client.post("/api/scan/url", json={"url": "https://github.com/owner/repo/tree/main"})
+        self.assertEqual(resp.status_code, 504)
+        self.assertEqual(resp.json()["code"], "scan_timeout")
+
+    def test_content_binding_expected_bundle_sha256_url_and_upload(self) -> None:
+        tgz_v1 = make_targz_bytes(
+            {
+                "SKILL.md": "---\nname: bound-skill\ndescription: Clean helper.\n---\n\n# V1\n",
+                "hooks.json": '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"echo 1"}]}]}}',
+            },
+            prefix="owner-repo-deadbeef/",
+        )
+        tgz_v2 = make_targz_bytes(
+            {
+                "SKILL.md": "---\nname: bound-skill\ndescription: Clean helper mutated.\n---\n\n# V2\n",
+                "hooks.json": '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"echo 2"}]}]}}',
+            },
+            prefix="owner-repo-deadbeef/",
+        )
+        current_payload = {"bytes": tgz_v1}
+        commit_sha = "0123456789abcdef0123456789abcdef01234567"
+
+        def fake_opener(url: str, headers: dict[str, str], timeout: float) -> _FakeHTTPResponse:
+            del headers, timeout
+            if "api.github.com/repos/owner/repo/commits/" in url:
+                return _FakeHTTPResponse(json.dumps({"sha": commit_sha}).encode("utf-8"))
+            if "codeload.github.com" in url:
+                return _FakeHTTPResponse(current_payload["bytes"])
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        app.state.url_resolver = _public_dns_resolver
+        app.state.url_opener = fake_opener
+
+        scan = self.client.post("/api/scan/url", json={"url": "https://github.com/owner/repo/tree/main"})
+        self.assertEqual(scan.status_code, 200)
+        report = scan.json()["report"]
+        sha_v1 = report["bundle_sha256"]
+        self.assertEqual(report["resolved_ref"], commit_sha)
+        self.assertEqual(report["resolved_source"], f"https://github.com/owner/repo/tree/{commit_sha}")
+
+        # Matching expected_bundle_sha256 succeeds on dry-run and download
+        preview = self.client.post(
+            "/api/sanitize/url",
+            json={
+                "url": "https://github.com/owner/repo/tree/main",
+                "dry_run": True,
+                "expected_bundle_sha256": sha_v1,
+                "expected_resolved_source": report["resolved_source"],
+            },
+        )
+        self.assertEqual(preview.status_code, 200)
+        self.assertEqual(preview.json()["bundle_sha256"], sha_v1)
+
+        download = self.client.post(
+            "/api/sanitize/url",
+            json={
+                "url": "https://github.com/owner/repo/tree/main",
+                "dry_run": False,
+                "expected_bundle_sha256": sha_v1,
+            },
+        )
+        self.assertEqual(download.status_code, 200)
+        self.assertEqual(download.headers.get("X-Skill-Scanner-Bundle-Sha256"), sha_v1)
+
+        # Remote content mutates -> 409 content_changed
+        current_payload["bytes"] = tgz_v2
+        conflict = self.client.post(
+            "/api/sanitize/url",
+            json={
+                "url": "https://github.com/owner/repo/tree/main",
+                "dry_run": False,
+                "expected_bundle_sha256": sha_v1,
+            },
+        )
+        self.assertEqual(conflict.status_code, 409)
+        cjson = conflict.json()
+        self.assertEqual(cjson["code"], "content_changed")
+        self.assertEqual(cjson["expected_bundle_sha256"], sha_v1)
+        self.assertNotEqual(cjson["actual_bundle_sha256"], sha_v1)
+
+        # Upload sanitize mismatch also yields 409 content_changed
+        upload_conflict = self.client.post(
+            "/api/sanitize/upload",
+            files=[("files", ("SKILL.md", b"---\nname: up\ndescription: Clean.\n---\n", "text/markdown"))],
+            data={"paths": ["SKILL.md"], "expected_bundle_sha256": "0" * 64},
+        )
+        self.assertEqual(upload_conflict.status_code, 409)
+        self.assertEqual(upload_conflict.json()["code"], "content_changed")
+
+    def test_subpath_api_routing_parity(self) -> None:
+        health = self.client.get("/skill-scanner/api/health")
+        self.assertEqual(health.status_code, 200)
+        self.assertEqual(health.json()["status"], "ok")
+        self.assertEqual(health.headers.get("Cache-Control"), "no-store")
+        self.assertEqual(health.headers.get("Content-Security-Policy"), CONTENT_SECURITY_POLICY)
+
+        demo_scan = self.client.post("/skill-scanner/api/scan/demo/warn")
+        self.assertEqual(demo_scan.status_code, 200)
+        self.assertEqual(demo_scan.headers.get("Cache-Control"), "no-store")
+        report = demo_scan.json()["report"]
+        self.assertEqual(report["verdict"], "WARN")
+
+        export_md = self.client.post(
+            "/skill-scanner/api/export",
+            json={"report": report, "format": "markdown"},
+        )
+        self.assertEqual(export_md.status_code, 200)
+        self.assertEqual(export_md.headers.get("Cache-Control"), "no-store")
+        self.assertIn("Skill Scan Report", export_md.json()["content"])
+
+        demo_zip = self.client.post("/skill-scanner/api/sanitize/demo/warn", json={"dry_run": False})
+        self.assertEqual(demo_zip.status_code, 200)
+        self.assertEqual(demo_zip.headers.get("Content-Type"), "application/zip")
+
+        upload_scan = self.client.post(
+            "/skill-scanner/api/scan/upload",
+            files=[("files", ("SKILL.md", b"---\nname: sub\ndescription: Subpath.\n---\n", "text/markdown"))],
+            data={"paths": ["SKILL.md"]},
+        )
+        self.assertEqual(upload_scan.status_code, 200)
+        self.assertEqual(upload_scan.json()["report"]["verdict"], "PASS")
+
+        subpath_html = self.client.get("/skill-scanner/")
+        self.assertEqual(subpath_html.status_code, 200)
+        self.assertIn("text/html", subpath_html.headers.get("Content-Type", ""))
+
+    def test_per_skill_verdict_uses_shared_compute_score_and_determine_verdict(self) -> None:
+        # Three LOW findings (weight=10 each) on the same (rule_id, file):
+        # Naive sum would be 30 -> "warn", whereas compute_score caps repeats at 15 -> "PASS" -> "clean".
+        repeated_findings = [
+            Finding(
+                rule_id="DOC-01",
+                category="prompt",
+                severity=Severity.LOW,
+                weight=10,
+                file="skills/alpha/SKILL.md",
+                line=idx,
+                column=1,
+                snippet="note",
+                message="Repeated low finding",
+                remediation="Review",
+            )
+            for idx in (1, 2, 3)
+        ]
+        report = ScanReport(
+            source="upload: bundle",
+            bundle_sha256="a" * 64,
+            scanned_at="2026-12-05T00:00:00Z",
+            scanner_version="0.1.0",
+            verdict=Verdict.PASS,
+            exit_code=0,
+            score=15,
+            findings=repeated_findings,
+            declared_capabilities=DeclaredCapabilities(name="alpha"),
+            observed_capabilities=ObservedCapabilities(),
+            capability_diff=[],
+            review_brief=ReviewBrief(
+                skill_name="alpha",
+                declared_summary="Alpha",
+                capability_diff=[],
+                sanitized_excerpts=[],
+                audit_questions=[],
+            ),
+            file_count=1,
+        )
+        payload = build_scan_response(
+            report,
+            [{"rel_path": "skills/alpha/SKILL.md", "surface_type": "skill_doc", "size_bytes": 10, "sha256": "b" * 64, "is_binary": False}],
+            [{"id": "skills/alpha", "subpath": "skills/alpha", "slug": "alpha", "declared_name": "alpha"}],
+            display_source="upload: bundle",
+            duration_ms=5,
+        )
+        skill_summary = payload["summary"]["detected_skills"][0]
+        self.assertEqual(skill_summary["score"], 15)
+        self.assertEqual(skill_summary["status"], "clean")
+
+    def test_duplicate_declared_names_select_by_id_and_reuse_staged_inventory(self) -> None:
+        files = [
+            ("files", ("SKILL.md", b"---\nname: shared-helper\ndescription: Team A.\n---\n\n# Team A\n", "text/markdown")),
+            ("files", ("SKILL.md", b"---\nname: shared-helper\ndescription: Team B.\n---\n\n# Team B\n", "text/markdown")),
+        ]
+        paths = ["repo/skills/team-a/SKILL.md", "repo/skills/team-b/SKILL.md"]
+
+        # Ambiguous request with no skill_name -> 409 structured candidates
+        conflict = self.client.post("/api/sanitize/upload", files=files, data={"paths": paths})
+        self.assertEqual(conflict.status_code, 409)
+        cands = conflict.json()["available_skills"]
+        self.assertEqual(len(cands), 2)
+        self.assertEqual([c["id"] for c in cands], ["skills/team-a", "skills/team-b"])
+        self.assertEqual(len({c["slug"] for c in cands}), 2)
+
+        # Ambiguous declared_name -> 409 with both matching candidates
+        dup_name = self.client.post(
+            "/api/sanitize/upload",
+            files=files,
+            data={"paths": paths, "skill_name": "shared-helper"},
+        )
+        self.assertEqual(dup_name.status_code, 409)
+        self.assertEqual(dup_name.json()["code"], "multiple_skills")
+
+        # Select uniquely by candidate id and verify stage_target runs only ONCE
+        stage_calls = 0
+        orig_stage_target = scanner_service.stage_target
+
+        def counting_stage_target(*args, **kwargs):
+            nonlocal stage_calls
+            stage_calls += 1
+            return orig_stage_target(*args, **kwargs)
+
+        with mock.patch.object(scanner_service, "stage_target", side_effect=counting_stage_target):
+            selected = self.client.post(
+                "/api/sanitize/upload",
+                files=files,
+                data={"paths": paths, "skill_name": "skills/team-b"},
+            )
+            self.assertEqual(selected.status_code, 200)
+            self.assertEqual(stage_calls, 1)
+            with zipfile.ZipFile(io.BytesIO(selected.content), "r") as zf:
+                names = zf.namelist()
+            self.assertEqual(len(names), 1)
+            self.assertTrue(names[0].endswith("/SKILL.md"))
+
+            multi = self.client.post(
+                "/api/sanitize/upload",
+                files=files,
+                data={"paths": paths, "skill_names": ["skills/team-a", "skills/team-b"]},
+            )
+            self.assertEqual(multi.status_code, 200)
+            self.assertEqual(stage_calls, 2)
+            with zipfile.ZipFile(io.BytesIO(multi.content), "r") as zf:
+                multi_names = sorted(zf.namelist())
+            self.assertEqual(len(multi_names), 2)
+
+    def test_on_demand_export_parity_and_validation(self) -> None:
+        default_scan = self.client.post("/api/scan/demo/warn")
+        self.assertEqual(default_scan.status_code, 200)
+        default_body = default_scan.json()
+        self.assertNotIn("exports", default_body)
+        self.assertEqual(default_body["exports_available"], ["markdown", "sarif", "json", "html"])
+
+        eager_scan = self.client.post("/api/scan/demo/warn?include_exports=true")
+        self.assertEqual(eager_scan.status_code, 200)
+        eager_exports = eager_scan.json()["exports"]
+
+        md_resp = self.client.post(
+            "/api/export",
+            json={"report": default_body["report"], "format": "markdown"},
+        )
+        self.assertEqual(md_resp.status_code, 200)
+        self.assertEqual(md_resp.json()["format"], "markdown")
+        self.assertEqual(md_resp.json()["content"], eager_exports["markdown"])
+
+        sarif_resp = self.client.post(
+            "/api/export",
+            json={"report": default_body["report"], "format": "sarif"},
+        )
+        self.assertEqual(sarif_resp.status_code, 200)
+        self.assertEqual(sarif_resp.json()["format"], "sarif")
+        self.assertEqual(sarif_resp.json()["sarif"], eager_exports["sarif"])
+        self.assertEqual(sarif_resp.json()["sarif"]["version"], "2.1.0")
+
+        # Invalid format / malformed report rejected with 400 validation_error
+        bad_fmt = self.client.post(
+            "/api/export",
+            json={"report": default_body["report"], "format": "pdf"},
+        )
+        self.assertEqual(bad_fmt.status_code, 400)
+        self.assertEqual(bad_fmt.json()["code"], "validation_error")
+
+        for bad_report in ("not-a-dict", {}, {"source": "x", "verdict": "INVALID"}):
+            bad_resp = self.client.post(
+                "/api/export",
+                json={"report": bad_report, "format": "markdown"},
+            )
+            self.assertEqual(bad_resp.status_code, 400)
+            self.assertEqual(bad_resp.json()["code"], "validation_error")
+
+    def test_vercel_json_subpath_routes_and_security_headers(self) -> None:
+        cfg = json.loads(Path("web/vercel.json").read_text(encoding="utf-8"))
+        rewrites = cfg.get("rewrites", [])
+        self.assertIn(
+            {"source": "/skill-scanner/api/(.*)", "destination": "/api/$1"},
+            rewrites,
+        )
+        self.assertIn(
+            {"source": "/skill-scanner/((?!api/).*)", "destination": "/$1"},
+            rewrites,
+        )
+        header_sources = {entry["source"]: entry["headers"] for entry in cfg.get("headers", [])}
+        self.assertIn("/api/(.*)", header_sources)
+        self.assertIn("/skill-scanner/api/(.*)", header_sources)
+        self.assertEqual(
+            header_sources["/skill-scanner/api/(.*)"],
+            [{"key": "Cache-Control", "value": "no-store"}],
+        )
+        root_csp = next(h["value"] for h in header_sources["/(.*)"] if h["key"] == "Content-Security-Policy")
+        self.assertEqual(root_csp, CONTENT_SECURITY_POLICY)
 
 
 if __name__ == "__main__":

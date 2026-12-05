@@ -8,6 +8,7 @@
   const BASE_PATH = window.location.pathname.startsWith("/skill-scanner") ? "/skill-scanner" : "";
   const API_BASE = `${BASE_PATH}/api`;
   const SEVERITY_ORDER = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"];
+  const FINDINGS_PAGE_SIZE = 50;
   const VOLATILE_GIT_PREFIXES = [".git/objects/", ".git/logs/", ".git/refs/", ".git/info/"];
   const VOLATILE_GIT_FILES = new Set([
     ".git/index",
@@ -29,12 +30,15 @@
     },
     activeSourceTab: "url",
     stagedUpload: null, // { entries: [{ file, relPath }], totalBytes: number, skippedCount: number, label: string }
-    lastInput: null,    // { mode: "url"|"demo"|"upload", url?: string, demoId?: string, strict: boolean, uploadEntries?: [] }
-    lastScan: null,     // { report, summary, exports }
+    browserSkippedCount: 0,
+    lastInput: null,    // { mode: "url"|"demo"|"upload", url?: string, demoId?: string, strict: boolean, uploadEntries?: [], browserSkippedCount?: number }
+    lastScan: null,     // { report, summary, exports? }
+    exportCache: {},    // { [cacheKey]: { markdown?: string, sarif?: string } }
     activeSeverity: "ALL",
     activeSubTab: "files",
     findingsQuery: "",
     findingsScope: null, // null or { label: string, mode: "subpath"|"repo", subpath?: string }
+    findingsLimit: FINDINGS_PAGE_SIZE,
     selectedSkills: new Set(),
     filesQuery: "",
     scanning: false,
@@ -69,6 +73,7 @@
     intakeError: document.getElementById("intake-error"),
     intakeErrorTitle: document.getElementById("intake-error-title"),
     intakeErrorBody: document.getElementById("intake-error-body"),
+    scanStatusAnnouncer: document.getElementById("scan-status-announcer"),
     dossier: document.getElementById("report-dossier"),
     verdictSheet: document.getElementById("verdict-sheet"),
     verdictStamp: document.getElementById("report-verdict-stamp"),
@@ -76,6 +81,7 @@
     strictBadge: document.getElementById("report-strict-badge"),
     reportTitle: document.getElementById("report-title"),
     reportPurpose: document.getElementById("report-purpose"),
+    verdictScopeNote: document.getElementById("verdict-scope-note"),
     scoreValue: document.getElementById("report-score-value"),
     riskGauge: document.getElementById("risk-gauge"),
     gaugeNeedle: document.getElementById("gauge-needle"),
@@ -86,6 +92,7 @@
     metaTimestamp: document.getElementById("meta-timestamp"),
     metaLatency: document.getElementById("meta-latency"),
     metaVersion: document.getElementById("meta-version"),
+    coverageNote: document.getElementById("coverage-note"),
     exportMenu: document.getElementById("export-menu"),
     exportPrintBtn: document.getElementById("export-print-btn"),
     exportHtmlBtn: document.getElementById("export-html-btn"),
@@ -93,8 +100,11 @@
     copyMdBtn: document.getElementById("copy-md-btn"),
     exportSarifBtn: document.getElementById("export-sarif-btn"),
     exportJsonBtn: document.getElementById("export-json-btn"),
+    clearReportBtn: document.getElementById("clear-report-btn"),
     jumpSanitizeBtn: document.getElementById("jump-sanitize-btn"),
     cleanCard: document.getElementById("clean-card"),
+    reuploadRecoveryBar: document.getElementById("reupload-recovery-bar"),
+    reuploadRecoverBtn: document.getElementById("reupload-recover-btn"),
     multiSkillBlock: document.getElementById("multi-skill-block"),
     singleSkillBlock: document.getElementById("single-skill-block"),
     singleSkillBadge: document.getElementById("single-skill-badge"),
@@ -136,6 +146,8 @@
     sanitizeAlert: document.getElementById("sanitize-alert"),
     sanitizeAlertTitle: document.getElementById("sanitize-alert-title"),
     sanitizeAlertBody: document.getElementById("sanitize-alert-body"),
+    sanitizeAlertActions: document.getElementById("sanitize-alert-actions"),
+    sanitizeRescanBtn: document.getElementById("sanitize-rescan-btn"),
     sanitizeResult: document.getElementById("sanitize-result"),
     briefQuestions: document.getElementById("brief-questions"),
     briefExcerpts: document.getElementById("brief-excerpts"),
@@ -288,6 +300,8 @@
     els.tabUpload.classList.toggle("is-active", !isUrl);
     els.tabUrl.setAttribute("aria-selected", String(isUrl));
     els.tabUpload.setAttribute("aria-selected", String(!isUrl));
+    els.tabUrl.setAttribute("tabindex", isUrl ? "0" : "-1");
+    els.tabUpload.setAttribute("tabindex", !isUrl ? "0" : "-1");
     els.panelUrl.classList.toggle("is-hidden", !isUrl);
     els.panelUpload.classList.toggle("is-hidden", isUrl);
     hideError(els.intakeError);
@@ -304,9 +318,95 @@
       const selected = key === normalized;
       btn.classList.toggle("is-active", selected);
       btn.setAttribute("aria-selected", String(selected));
+      btn.setAttribute("tabindex", selected ? "0" : "-1");
       panel.classList.toggle("is-hidden", !selected);
     }
     saveSessionState();
+  }
+
+  function wireTablistKeyboard(tabs, activateFn) {
+    for (let i = 0; i < tabs.length; i += 1) {
+      const tab = tabs[i];
+      if (!tab) {
+        continue;
+      }
+      tab.addEventListener("keydown", (evt) => {
+        let nextIndex = -1;
+        if (evt.key === "ArrowRight") {
+          nextIndex = (i + 1) % tabs.length;
+        } else if (evt.key === "ArrowLeft") {
+          nextIndex = (i - 1 + tabs.length) % tabs.length;
+        } else if (evt.key === "Home") {
+          nextIndex = 0;
+        } else if (evt.key === "End") {
+          nextIndex = tabs.length - 1;
+        } else {
+          return;
+        }
+        evt.preventDefault();
+        const target = tabs[nextIndex];
+        if (target) {
+          activateFn(target);
+          target.focus();
+        }
+      });
+    }
+  }
+
+  function minimizeScanForSession(scan) {
+    if (!scan || !scan.report) {
+      return null;
+    }
+    const reportCopy = { ...scan.report };
+    if (reportCopy.review_brief && typeof reportCopy.review_brief === "object") {
+      const hadExcerpts = Array.isArray(reportCopy.review_brief.sanitized_excerpts) && reportCopy.review_brief.sanitized_excerpts.length > 0;
+      const briefCopy = { ...reportCopy.review_brief };
+      delete briefCopy.sanitized_excerpts;
+      if (hadExcerpts) {
+        briefCopy.excerpts_omitted = true;
+      }
+      reportCopy.review_brief = briefCopy;
+    }
+    return {
+      report: reportCopy,
+      summary: scan.summary || {},
+      exports_available: scan.exports_available,
+    };
+  }
+
+  function saveSessionScan(payload) {
+    try {
+      sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Handle QuotaExceededError or storage restrictions safely by dropping bulky snippets or clearing stale cache
+      try {
+        if (payload && payload.lastScan && payload.lastScan.report && Array.isArray(payload.lastScan.report.findings)) {
+          const compactFindings = payload.lastScan.report.findings.map((f) => ({
+            ...f,
+            snippet: f.snippet ? `${String(f.snippet).slice(0, 120)}…` : "",
+          }));
+          const compactPayload = {
+            ...payload,
+            lastScan: {
+              ...payload.lastScan,
+              report: {
+                ...payload.lastScan.report,
+                findings: compactFindings,
+              },
+            },
+          };
+          sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(compactPayload));
+          return;
+        }
+      } catch {
+        // Fall through to removal
+      }
+      try {
+        sessionStorage.removeItem(SESSION_STORAGE_KEY);
+      } catch {
+        // Ignore storage restrictions
+      }
+    }
   }
 
   function saveSessionState() {
@@ -319,19 +419,20 @@
       demoId: state.lastInput.demoId || null,
       strict: Boolean(state.lastInput.strict),
     };
+    const minimizedScan = minimizeScanForSession(state.lastScan);
+    if (!minimizedScan) {
+      return;
+    }
     const payload = {
-      lastScan: state.lastScan,
+      lastScan: minimizedScan,
       lastInput: inputCopy,
       activeSeverity: state.activeSeverity,
       activeSubTab: state.activeSubTab,
       selectedSkills: Array.from(state.selectedSkills),
       findingsScope: state.findingsScope,
+      browserSkippedCount: Number(state.browserSkippedCount || 0),
     };
-    try {
-      sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(payload));
-    } catch {
-      // Ignore quota or storage restrictions
-    }
+    saveSessionScan(payload);
   }
 
   function cleanUrlParams() {
@@ -384,9 +485,12 @@
     if (canRestoreCache) {
       state.lastScan = cached.lastScan;
       state.lastInput = cached.lastInput;
+      state.exportCache = {};
+      state.browserSkippedCount = Number(cached.browserSkippedCount || 0);
       state.activeSeverity = cached.activeSeverity || "ALL";
       state.activeSubTab = cached.activeSubTab === "brief" ? "brief" : "files";
       state.findingsScope = cached.findingsScope || null;
+      state.findingsLimit = FINDINGS_PAGE_SIZE;
       state.selectedSkills = new Set(Array.isArray(cached.selectedSkills) ? cached.selectedSkills : []);
       if (cached.lastInput.mode === "url" && cached.lastInput.url) {
         els.urlInput.value = cached.lastInput.url;
@@ -437,10 +541,16 @@
   function showError(banner, titleEl, bodyEl, title, message) {
     titleEl.textContent = title;
     bodyEl.textContent = message;
+    if (banner === els.sanitizeAlert && els.sanitizeAlertActions) {
+      els.sanitizeAlertActions.classList.add("is-hidden");
+    }
     banner.classList.remove("is-hidden");
   }
 
   function hideError(banner) {
+    if (banner === els.sanitizeAlert && els.sanitizeAlertActions) {
+      els.sanitizeAlertActions.classList.add("is-hidden");
+    }
     banner.classList.add("is-hidden");
   }
 
@@ -637,27 +747,119 @@
     return fd;
   }
 
+  function formatAvailableSkills(items) {
+    if (!Array.isArray(items) || items.length === 0) {
+      return "";
+    }
+    return items
+      .map((item) => {
+        if (typeof item === "string") {
+          return item;
+        }
+        if (item && typeof item === "object") {
+          const name = item.slug || item.declared_name || item.id || "skill";
+          return item.subpath && item.subpath !== "." ? `${name} (${item.subpath})` : name;
+        }
+        return String(item);
+      })
+      .join(", ");
+  }
+
   async function parseApiError(response) {
     let message = `Request failed (${response.status}).`;
     let title = `Error ${response.status}`;
+    let code = null;
+    let data = null;
     try {
-      const data = await response.json();
+      data = await response.json();
+      if (data && typeof data.code === "string") {
+        code = data.code;
+      }
       if (data && typeof data.error === "string") {
         message = data.error;
       }
-      if (data && data.code === "rate_limit_exceeded") {
+      if (code === "rate_limit_exceeded") {
         title = "Rate limit reached";
-      } else if (data && data.code === "payload_too_large") {
+      } else if (code === "payload_too_large") {
         title = "Payload too large";
-      } else if (data && data.code === "validation_error") {
+      } else if (code === "validation_error") {
         title = "Invalid target";
-      } else if (data && data.code === "unsafe_skill") {
+      } else if (code === "unsafe_skill") {
         title = "Sanitization refused";
+      } else if (code === "content_changed") {
+        title = "Source content changed";
+        message = "Source content changed since this scan. Run a fresh scan before previewing or downloading.";
+      } else if (code === "multiple_skills") {
+        title = "Multiple skills found";
+        const availableText = formatAvailableSkills(data && data.available_skills);
+        if (availableText && !message.includes(availableText)) {
+          message = `${message} Available: ${availableText}.`;
+        }
       }
     } catch {
       // Keep default HTTP message
     }
-    return { title, message };
+    return { title, message, code, data };
+  }
+
+  function announceScanComplete(report) {
+    if (!els.scanStatusAnnouncer || !report) {
+      return;
+    }
+    const verdict = String(report.verdict || "PASS");
+    const score = Number(report.score || 0);
+    const count = (report.findings || []).length;
+    const text = `Scan complete: ${verdict}, risk score ${score} out of 100, ${count} findings.`;
+    els.scanStatusAnnouncer.textContent = "";
+    window.requestAnimationFrame(() => {
+      els.scanStatusAnnouncer.textContent = text;
+    });
+  }
+
+  function clearReport() {
+    closeExportMenu();
+    state.lastScan = null;
+    state.lastInput = null;
+    state.exportCache = {};
+    state.activeSeverity = "ALL";
+    state.findingsQuery = "";
+    state.findingsScope = null;
+    state.findingsLimit = FINDINGS_PAGE_SIZE;
+    state.selectedSkills = new Set();
+    state.filesQuery = "";
+    state.browserSkippedCount = 0;
+    state.stagedUpload = null;
+
+    els.findingsSearch.value = "";
+    els.filesSearch.value = "";
+    els.urlInput.value = "";
+    els.urlStrict.checked = false;
+    els.uploadStrict.checked = false;
+    els.folderInput.value = "";
+    els.fileInput.value = "";
+
+    els.stagedBar.classList.add("is-hidden");
+    els.dossier.classList.add("is-hidden");
+    els.reuploadRecoveryBar.classList.add("is-hidden");
+    els.sanitizeResult.classList.add("is-hidden");
+    clearChildren(els.sanitizeResult);
+    hideError(els.intakeError);
+    hideError(els.sanitizeAlert);
+    if (els.scanStatusAnnouncer) {
+      els.scanStatusAnnouncer.textContent = "";
+    }
+
+    try {
+      sessionStorage.removeItem(SESSION_STORAGE_KEY);
+    } catch {
+      // Ignore storage restrictions
+    }
+
+    if (state.activeSourceTab === "upload") {
+      els.dropzone.focus();
+    } else {
+      els.urlInput.focus();
+    }
   }
 
   async function executeScanRequest(url, fetchOptions, inputDescriptor) {
@@ -675,16 +877,21 @@
       const data = await resp.json();
       state.lastInput = inputDescriptor;
       state.lastScan = data;
+      state.exportCache = {};
+      state.browserSkippedCount = Number(inputDescriptor.browserSkippedCount || 0);
       state.activeSeverity = "ALL";
       state.findingsQuery = "";
       state.findingsScope = null;
+      state.findingsLimit = FINDINGS_PAGE_SIZE;
       state.filesQuery = "";
       els.findingsSearch.value = "";
       els.filesSearch.value = "";
       renderDossier(data, inputDescriptor.strict);
       cleanUrlParams();
       saveSessionState();
+      announceScanComplete(data.report);
       els.dossier.scrollIntoView({ behavior: "smooth", block: "start" });
+      els.reportTitle.focus({ preventScroll: true });
     } catch (err) {
       showError(
         els.intakeError,
@@ -766,6 +973,7 @@
       els.reportTitle.textContent = skillName ? `${skillName} scan report` : "Scan report";
       els.reportPurpose.textContent = (report.review_brief && report.review_brief.declared_summary) || "No description in SKILL.md.";
     }
+    els.verdictScopeNote.classList.toggle("is-hidden", verdict !== "PASS");
 
     const score = Number(report.score || 0);
     els.scoreValue.textContent = String(score);
@@ -773,11 +981,38 @@
     els.riskGauge.setAttribute("aria-label", `Risk score ${score} out of 100 (${verdict})`);
 
     els.metaSource.textContent = report.source;
+    els.metaSource.title = report.resolved_source || report.source || "";
     els.metaSha.textContent = formatShortSha(report.bundle_sha256);
     els.metaSha.title = report.bundle_sha256 || "";
-    els.metaFiles.textContent = report.truncated_files
-      ? `${report.file_count} files (${report.truncated_files} skipped)`
+
+    const serverTruncated = Number(report.truncated_files || 0);
+    const browserSkipped = Number(state.browserSkippedCount || 0);
+    const skipParts = [];
+    if (browserSkipped > 0) {
+      skipParts.push(`${browserSkipped} filtered locally`);
+    }
+    if (serverTruncated > 0) {
+      skipParts.push(`${serverTruncated} capped on server`);
+    }
+    els.metaFiles.textContent = skipParts.length > 0
+      ? `${report.file_count} files (${skipParts.join(", ")})`
       : `${report.file_count} files`;
+
+    if (browserSkipped > 0 || serverTruncated > 0) {
+      const noteParts = [];
+      if (browserSkipped > 0) {
+        noteParts.push(`${browserSkipped} cache or git object file${browserSkipped === 1 ? "" : "s"} filtered in browser before upload`);
+      }
+      if (serverTruncated > 0) {
+        noteParts.push(`${serverTruncated} file${serverTruncated === 1 ? "" : "s"} skipped by server inspection cap`);
+      }
+      els.coverageNote.textContent = `Inspection coverage: ${noteParts.join("; ")}.`;
+      els.coverageNote.classList.remove("is-hidden");
+    } else {
+      els.coverageNote.textContent = "";
+      els.coverageNote.classList.add("is-hidden");
+    }
+
     els.metaTimestamp.textContent = formatUtcTimestamp(report.scanned_at);
     els.metaTimestamp.title = report.scanned_at || "";
     els.metaLatency.textContent = `${summary.duration_ms} ms`;
@@ -796,6 +1031,23 @@
     configureSanitizePanel(detectedSkills);
   }
 
+  function getSkillId(skill) {
+    return (skill && (skill.id || skill.slug)) || "";
+  }
+
+  function isRestoredUploadWithoutFiles() {
+    const report = state.lastScan && state.lastScan.report;
+    const input = state.lastInput;
+    const isUpload = Boolean(
+      (input && input.mode === "upload") ||
+      (report && String(report.source || "").startsWith("upload:"))
+    );
+    if (!isUpload) {
+      return false;
+    }
+    return !(input && Array.isArray(input.uploadEntries) && input.uploadEntries.length > 0);
+  }
+
   function initMultiSkillSelection(detectedSkills) {
     state.selectedSkills = new Set();
     if (!detectedSkills || detectedSkills.length <= 1) {
@@ -806,13 +1058,18 @@
       ? zeroFinding
       : detectedSkills.filter((s) => (s.status || "clean") === "clean");
     for (const s of defaults) {
-      state.selectedSkills.add(s.slug);
+      state.selectedSkills.add(getSkillId(s));
     }
   }
 
   function syncSelectionUi(detectedSkills) {
     const selectedCount = state.selectedSkills.size;
-    if (!detectedSkills || detectedSkills.length === 0) {
+    const needsReupload = isRestoredUploadWithoutFiles();
+    const hasSkills = Boolean(detectedSkills && detectedSkills.length > 0);
+
+    els.reuploadRecoveryBar.classList.toggle("is-hidden", !needsReupload || !hasSkills);
+
+    if (!hasSkills) {
       els.sanitizePreviewBtn.disabled = true;
       els.sanitizeDownloadBtn.disabled = true;
       els.jumpSanitizeBtn.textContent = "Clean to .zip";
@@ -822,8 +1079,8 @@
       els.jumpSanitizeBtn.textContent = selectedCount > 0
         ? `Clean ${selectedCount} skill${selectedCount === 1 ? "" : "s"} to .zip`
         : "Clean to .zip";
-      els.sanitizePreviewBtn.disabled = selectedCount === 0;
-      els.sanitizeDownloadBtn.disabled = selectedCount === 0;
+      els.sanitizePreviewBtn.disabled = needsReupload || selectedCount === 0;
+      els.sanitizeDownloadBtn.disabled = needsReupload || selectedCount === 0;
       els.sanitizePreviewBtn.textContent = "Preview .zip";
       els.sanitizeDownloadBtn.textContent = selectedCount > 0
         ? `Download ${selectedCount} (.zip)`
@@ -835,8 +1092,8 @@
       }
     } else {
       els.jumpSanitizeBtn.textContent = "Clean to .zip";
-      els.sanitizePreviewBtn.disabled = false;
-      els.sanitizeDownloadBtn.disabled = false;
+      els.sanitizePreviewBtn.disabled = needsReupload;
+      els.sanitizeDownloadBtn.disabled = needsReupload;
       els.sanitizePreviewBtn.textContent = "Preview changes";
       els.sanitizeDownloadBtn.textContent = "Download clean .zip";
     }
@@ -848,6 +1105,7 @@
       els.cleanCard.classList.add("is-hidden");
       els.multiSkillBlock.classList.add("is-hidden");
       els.singleSkillBlock.classList.add("is-hidden");
+      els.reuploadRecoveryBar.classList.add("is-hidden");
       return;
     }
 
@@ -876,30 +1134,44 @@
       els.skillsRepoBar.classList.add("is-hidden");
     }
 
+    const slugCounts = new Map();
+    for (const skill of detectedSkills) {
+      const slug = skill.slug || "";
+      slugCounts.set(slug, (slugCounts.get(slug) || 0) + 1);
+    }
+
     for (const skill of detectedSkills) {
       const count = Number(skill.finding_count || 0);
-      const isSelected = state.selectedSkills.has(skill.slug);
+      const skillId = getSkillId(skill);
+      const hasDupSlug = (slugCounts.get(skill.slug || "") || 0) > 1;
+      const isSelected = state.selectedSkills.has(skillId);
       const card = el("div", `skill-item${isSelected ? " is-selected" : ""}`);
 
       const label = el("label", "skill-item-check");
       const checkbox = document.createElement("input");
       checkbox.type = "checkbox";
       checkbox.checked = isSelected;
-      checkbox.setAttribute("aria-label", `Include ${skill.slug}`);
+      const ariaName = skill.subpath && skill.subpath !== "." ? `${skill.slug} (${skill.subpath})` : skill.slug;
+      checkbox.setAttribute("aria-label", `Include ${ariaName}`);
       checkbox.addEventListener("change", () => {
         if (checkbox.checked) {
-          state.selectedSkills.add(skill.slug);
+          state.selectedSkills.add(skillId);
         } else {
-          state.selectedSkills.delete(skill.slug);
+          state.selectedSkills.delete(skillId);
         }
         card.classList.toggle("is-selected", checkbox.checked);
         syncSelectionUi(detectedSkills);
         saveSessionState();
       });
       label.appendChild(checkbox);
+      const textWrap = el("span", "skill-item-text");
       const slugSpan = el("span", "skill-slug", skill.slug);
       slugSpan.title = skill.subpath || skill.slug;
-      label.appendChild(slugSpan);
+      textWrap.appendChild(slugSpan);
+      if (hasDupSlug && skill.subpath && skill.subpath !== ".") {
+        textWrap.appendChild(el("span", "skill-subpath mono-text", skill.subpath));
+      }
+      label.appendChild(textWrap);
       card.appendChild(label);
 
       if (count === 0) {
@@ -920,6 +1192,7 @@
             subpath: skill.subpath,
             label: skill.subpath,
           };
+          state.findingsLimit = FINDINGS_PAGE_SIZE;
           renderFindingsList();
           saveSessionState();
           els.findingsSection.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -959,6 +1232,7 @@
       row.appendChild(el("span", "sev-num", String(count)));
       row.addEventListener("click", () => {
         state.activeSeverity = sev;
+        state.findingsLimit = FINDINGS_PAGE_SIZE;
         for (const sibling of els.severityFilterBar.querySelectorAll(".filter-pill")) {
           sibling.classList.toggle("is-active", sibling.dataset.sev === sev);
         }
@@ -1024,6 +1298,7 @@
       btn.dataset.sev = item.key;
       btn.addEventListener("click", () => {
         state.activeSeverity = item.key;
+        state.findingsLimit = FINDINGS_PAGE_SIZE;
         for (const sibling of els.severityFilterBar.querySelectorAll(".filter-pill")) {
           sibling.classList.remove("is-active");
         }
@@ -1104,9 +1379,20 @@
       return Number(a.line || 0) - Number(b.line || 0);
     });
 
-    els.findingsCountLabel.textContent = allFindings.length === 0
-      ? "0 findings"
-      : `${sorted.length} of ${allFindings.length} shown`;
+    const totalMatching = sorted.length;
+    const limit = Math.max(FINDINGS_PAGE_SIZE, Number(state.findingsLimit || FINDINGS_PAGE_SIZE));
+    const visibleFindings = sorted.slice(0, limit);
+    const remaining = totalMatching - visibleFindings.length;
+
+    if (allFindings.length === 0) {
+      els.findingsCountLabel.textContent = "0 findings";
+    } else if (remaining > 0) {
+      els.findingsCountLabel.textContent = totalMatching === allFindings.length
+        ? `${visibleFindings.length} of ${allFindings.length} shown`
+        : `Showing ${visibleFindings.length} of ${totalMatching} matching (${allFindings.length} total)`;
+    } else {
+      els.findingsCountLabel.textContent = `${totalMatching} of ${allFindings.length} shown`;
+    }
 
     if (allFindings.length === 0) {
       const cleanCard = el("div", "clean-state-card");
@@ -1119,7 +1405,7 @@
       return;
     }
 
-    if (sorted.length === 0) {
+    if (totalMatching === 0) {
       const emptyCard = el("div", "clean-state-card");
       emptyCard.appendChild(el("strong", "", "No matching findings"));
       emptyCard.appendChild(el("p", "", "Clear the search box or pick All to see every finding."));
@@ -1128,8 +1414,8 @@
       return;
     }
 
-    const defaultExpandAll = sorted.length <= 3;
-    for (const f of sorted) {
+    const defaultExpandAll = visibleFindings.length <= 3;
+    for (const f of visibleFindings) {
       const card = el("details", `finding-card sev-${f.severity}`);
       card.open = defaultExpandAll || f.severity === "CRITICAL" || f.severity === "HIGH";
 
@@ -1161,6 +1447,18 @@
       card.appendChild(body);
       card.addEventListener("toggle", syncFindingsToggleAllBtn);
       els.findingsContainer.appendChild(card);
+    }
+
+    if (remaining > 0) {
+      const moreWrap = el("div", "findings-more-bar");
+      const moreBtn = el("button", "btn btn-secondary", `Show more findings (remaining ${remaining})`);
+      moreBtn.type = "button";
+      moreBtn.addEventListener("click", () => {
+        state.findingsLimit = limit + FINDINGS_PAGE_SIZE;
+        renderFindingsList();
+      });
+      moreWrap.appendChild(moreBtn);
+      els.findingsContainer.appendChild(moreWrap);
     }
     syncFindingsToggleAllBtn();
   }
@@ -1229,7 +1527,10 @@
 
     const excerpts = brief.sanitized_excerpts || [];
     if (excerpts.length === 0) {
-      els.briefExcerpts.appendChild(el("p", "muted-label", "No SKILL.md or text excerpts found."));
+      const msg = brief.excerpts_omitted
+        ? "Text excerpts aren't persisted across page refreshes. Run a fresh scan to view them."
+        : "No SKILL.md or text excerpts found.";
+      els.briefExcerpts.appendChild(el("p", "muted-label", msg));
     } else {
       for (const item of excerpts) {
         const card = el("div", "excerpt-card");
@@ -1269,9 +1570,10 @@
     }
 
     for (const skill of detectedSkills) {
+      const skillId = getSkillId(skill);
       const label = skill.subpath && skill.subpath !== "." ? `${skill.slug} (${skill.subpath})` : skill.slug;
       const opt = el("option", "", label);
-      opt.value = skill.slug;
+      opt.value = skillId;
       els.sanitizeSkillSelect.appendChild(opt);
     }
     els.sanitizeSkillSelect.disabled = false;
@@ -1316,6 +1618,7 @@
     }
 
     const allowWarn = Boolean(els.sanitizeAllowWarn.checked);
+    const expectedSha = state.lastScan && state.lastScan.report && state.lastScan.report.bundle_sha256;
 
     els.sanitizePreviewBtn.disabled = true;
     els.sanitizeDownloadBtn.disabled = true;
@@ -1339,6 +1642,7 @@
             skill_names: skillNames,
             allow_warn: allowWarn,
             dry_run: dryRun,
+            expected_bundle_sha256: expectedSha || undefined,
           }),
         });
       } else if (input.mode === "demo") {
@@ -1350,6 +1654,7 @@
             skill_names: skillNames,
             allow_warn: allowWarn,
             dry_run: dryRun,
+            expected_bundle_sha256: expectedSha || undefined,
           }),
         });
       } else {
@@ -1358,6 +1663,7 @@
           skill_names: skillNames || undefined,
           allow_warn: allowWarn,
           dry_run: dryRun,
+          expected_bundle_sha256: expectedSha || undefined,
         });
         resp = await fetch(`${API_BASE}/sanitize/upload`, {
           method: "POST",
@@ -1368,6 +1674,9 @@
       if (!resp.ok) {
         const err = await parseApiError(resp);
         showError(els.sanitizeAlert, els.sanitizeAlertTitle, els.sanitizeAlertBody, err.title, err.message);
+        if (err.code === "content_changed" && els.sanitizeAlertActions) {
+          els.sanitizeAlertActions.classList.remove("is-hidden");
+        }
         return;
       }
 
@@ -1442,6 +1751,7 @@
     const keptFiles = manifest.kept_files || [];
     const strippedItems = manifest.stripped_items || [];
     const included = manifest.included_skills || [];
+    const includedIds = included.map((item) => (typeof item === "string" ? item : getSkillId(item))).filter(Boolean);
     const skipped = manifest.skipped_skills || [];
 
     const headerBar = el("div", "preview-header-bar");
@@ -1464,7 +1774,7 @@
     const directDownloadBtn = el("button", "btn btn-primary btn-compact", "Download verified .zip");
     directDownloadBtn.type = "button";
     directDownloadBtn.addEventListener("click", () => {
-      runSanitizeRequest(false, manifest.multi_skill_mode ? included : undefined);
+      runSanitizeRequest(false, manifest.multi_skill_mode ? includedIds : undefined);
     });
     headerBar.appendChild(directDownloadBtn);
     els.sanitizeResult.appendChild(headerBar);
@@ -1527,7 +1837,8 @@
       } else {
         const skipList = el("ul", "plain-list");
         for (const item of skipped) {
-          skipList.appendChild(el("li", "break-word", `${item.skill_name}: ${item.reason}`));
+          const skipLabel = item.skill_name || item.slug || item.id || "skill";
+          skipList.appendChild(el("li", "break-word", `${skipLabel}: ${item.reason}`));
         }
         strippedBox.appendChild(skipList);
       }
@@ -1683,6 +1994,133 @@
 </html>\n`;
   }
 
+  function getExportCacheKey() {
+    const report = state.lastScan && state.lastScan.report;
+    const sha = (report && report.bundle_sha256) || "scan";
+    const strictFlag = Boolean(state.lastInput && state.lastInput.strict);
+    return `${sha}:${strictFlag}`;
+  }
+
+  function getCachedExportText(format) {
+    if (!state.lastScan) {
+      return null;
+    }
+    const inlineExports = state.lastScan.exports;
+    if (inlineExports && inlineExports[format] !== undefined && inlineExports[format] !== null) {
+      if (format === "sarif" && typeof inlineExports.sarif === "object") {
+        return `${JSON.stringify(inlineExports.sarif, null, 2)}\n`;
+      }
+      return String(inlineExports[format]);
+    }
+    const cacheKey = getExportCacheKey();
+    const cached = state.exportCache[cacheKey];
+    if (cached && typeof cached[format] === "string") {
+      return cached[format];
+    }
+    return null;
+  }
+
+  async function fetchExport(format, triggerBtn) {
+    const existing = getCachedExportText(format);
+    if (existing !== null) {
+      return existing;
+    }
+    if (!state.lastScan || !state.lastScan.report) {
+      return null;
+    }
+
+    const origText = triggerBtn ? triggerBtn.textContent : "";
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      triggerBtn.textContent = "Exporting…";
+    }
+    try {
+      const resp = await fetch(`${API_BASE}/export`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          report: state.lastScan.report,
+          format,
+        }),
+      });
+      if (!resp.ok) {
+        const err = await parseApiError(resp);
+        showError(els.intakeError, els.intakeErrorTitle, els.intakeErrorBody, err.title, err.message);
+        return null;
+      }
+      const data = await resp.json();
+      const text = format === "sarif" && data && data.sarif
+        ? `${JSON.stringify(data.sarif, null, 2)}\n`
+        : String((data && data.content) || "");
+      const cacheKey = getExportCacheKey();
+      if (!state.exportCache[cacheKey]) {
+        state.exportCache[cacheKey] = {};
+      }
+      state.exportCache[cacheKey][format] = text;
+      return text;
+    } catch (err) {
+      showError(
+        els.intakeError,
+        els.intakeErrorTitle,
+        els.intakeErrorBody,
+        "Export failed",
+        err && err.message ? err.message : "Unable to export scan report."
+      );
+      return null;
+    } finally {
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+        triggerBtn.textContent = origText;
+      }
+    }
+  }
+
+  function rescanCurrentTarget() {
+    const input = state.lastInput;
+    if (!input) {
+      return;
+    }
+    if (input.mode === "url" && input.url) {
+      executeScanRequest(
+        `${API_BASE}/scan/url`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: input.url, strict: Boolean(input.strict) }),
+        },
+        { mode: "url", url: input.url, strict: Boolean(input.strict) }
+      );
+      return;
+    }
+    if (input.mode === "demo" && input.demoId) {
+      const strictFlag = Boolean(input.strict);
+      executeScanRequest(
+        `${API_BASE}/scan/demo/${encodeURIComponent(input.demoId)}?strict=${strictFlag}`,
+        { method: "POST" },
+        { mode: "demo", demoId: input.demoId, strict: strictFlag }
+      );
+      return;
+    }
+    if (input.mode === "upload" && Array.isArray(input.uploadEntries) && input.uploadEntries.length > 0) {
+      const strictFlag = Boolean(input.strict);
+      const fd = buildUploadFormData(input.uploadEntries, { strict: strictFlag });
+      executeScanRequest(
+        `${API_BASE}/scan/upload`,
+        { method: "POST", body: fd },
+        {
+          mode: "upload",
+          uploadEntries: input.uploadEntries,
+          strict: strictFlag,
+          browserSkippedCount: Number(input.browserSkippedCount || 0),
+        }
+      );
+      return;
+    }
+    switchSourceTab("upload");
+    els.intakeCard.scrollIntoView({ behavior: "smooth", block: "start" });
+    els.dropzone.focus({ preventScroll: true });
+  }
+
   async function loadHealth() {
     try {
       const resp = await fetch(`${API_BASE}/health`);
@@ -1732,9 +2170,15 @@
 
     els.tabUrl.addEventListener("click", () => switchSourceTab("url"));
     els.tabUpload.addEventListener("click", () => switchSourceTab("upload"));
+    wireTablistKeyboard([els.tabUrl, els.tabUpload], (tabEl) => {
+      switchSourceTab(tabEl === els.tabUpload ? "upload" : "url");
+    });
 
     els.subtabFiles.addEventListener("click", () => switchSubTab("files"));
     els.subtabBrief.addEventListener("click", () => switchSubTab("brief"));
+    wireTablistKeyboard([els.subtabFiles, els.subtabBrief], (tabEl) => {
+      switchSubTab(tabEl === els.subtabBrief ? "brief" : "files");
+    });
 
     els.findingsToggleAllBtn.addEventListener("click", () => {
       const cards = Array.from(els.findingsContainer.querySelectorAll("details.finding-card"));
@@ -1841,16 +2285,18 @@
       }
       const strict = Boolean(els.uploadStrict.checked);
       const entries = state.stagedUpload.entries;
+      const browserSkippedCount = Number(state.stagedUpload.skippedCount || 0);
       const fd = buildUploadFormData(entries, { strict });
       executeScanRequest(
         `${API_BASE}/scan/upload`,
         { method: "POST", body: fd },
-        { mode: "upload", uploadEntries: entries, strict }
+        { mode: "upload", uploadEntries: entries, strict, browserSkippedCount }
       );
     });
 
     els.findingsSearch.addEventListener("input", () => {
       state.findingsQuery = els.findingsSearch.value;
+      state.findingsLimit = FINDINGS_PAGE_SIZE;
       renderFindingsList();
     });
 
@@ -1879,32 +2325,43 @@
       triggerDownload(`${name}-scan-report.html`, buildStandaloneHtmlReport(state.lastScan), "text/html;charset=utf-8");
     });
 
-    els.exportMdBtn.addEventListener("click", () => {
+    els.exportMdBtn.addEventListener("click", async () => {
       closeExportMenu();
       if (!state.lastScan) {
         return;
       }
       const name = safeSlug(state.lastScan.report.declared_capabilities?.name || "skill-scan");
-      triggerDownload(`${name}-scan-report.md`, state.lastScan.exports.markdown, "text/markdown;charset=utf-8");
-    });
-
-    els.copyMdBtn.addEventListener("click", () => {
-      if (state.lastScan) {
-        copyWithFeedback(els.copyMdBtn, state.lastScan.exports.markdown, "Copied");
+      const content = await fetchExport("markdown", els.exportMdBtn);
+      if (content !== null) {
+        triggerDownload(`${name}-scan-report.md`, content, "text/markdown;charset=utf-8");
       }
     });
 
-    els.exportSarifBtn.addEventListener("click", () => {
+    els.copyMdBtn.addEventListener("click", async () => {
+      if (!state.lastScan) {
+        return;
+      }
+      const cached = getCachedExportText("markdown");
+      if (cached !== null) {
+        copyWithFeedback(els.copyMdBtn, cached, "Copied");
+        return;
+      }
+      const fetched = await fetchExport("markdown", els.copyMdBtn);
+      if (fetched !== null) {
+        copyWithFeedback(els.copyMdBtn, fetched, "Copied");
+      }
+    });
+
+    els.exportSarifBtn.addEventListener("click", async () => {
       closeExportMenu();
       if (!state.lastScan) {
         return;
       }
       const name = safeSlug(state.lastScan.report.declared_capabilities?.name || "skill-scan");
-      triggerDownload(
-        `${name}-scan-report.sarif.json`,
-        `${JSON.stringify(state.lastScan.exports.sarif, null, 2)}\n`,
-        "application/sarif+json;charset=utf-8"
-      );
+      const content = await fetchExport("sarif", els.exportSarifBtn);
+      if (content !== null) {
+        triggerDownload(`${name}-scan-report.sarif.json`, content, "application/sarif+json;charset=utf-8");
+      }
     });
 
     els.exportJsonBtn.addEventListener("click", () => {
@@ -1920,9 +2377,19 @@
       );
     });
 
+    els.clearReportBtn.addEventListener("click", clearReport);
+
     els.jumpSanitizeBtn.addEventListener("click", () => {
       els.cleanCard.scrollIntoView({ behavior: "smooth", block: "start" });
     });
+
+    els.reuploadRecoverBtn.addEventListener("click", () => {
+      switchSourceTab("upload");
+      els.intakeCard.scrollIntoView({ behavior: "smooth", block: "start" });
+      els.dropzone.focus({ preventScroll: true });
+    });
+
+    els.sanitizeRescanBtn.addEventListener("click", rescanCurrentTarget);
 
     els.skillsSelectCleanBtn.addEventListener("click", () => {
       const skills = (state.lastScan && state.lastScan.summary && state.lastScan.summary.detected_skills) || [];
@@ -1933,13 +2400,14 @@
 
     els.skillsSelectAllBtn.addEventListener("click", () => {
       const skills = (state.lastScan && state.lastScan.summary && state.lastScan.summary.detected_skills) || [];
-      state.selectedSkills = new Set(skills.map((s) => s.slug));
+      state.selectedSkills = new Set(skills.map((s) => getSkillId(s)));
       renderSkillsSection(skills, Number((state.lastScan && state.lastScan.summary && state.lastScan.summary.repo_level_finding_count) || 0));
       saveSessionState();
     });
 
     els.filterRepoFindingsBtn.addEventListener("click", () => {
       state.findingsScope = { mode: "repo", label: "repo-level files outside skill folders" };
+      state.findingsLimit = FINDINGS_PAGE_SIZE;
       renderFindingsList();
       saveSessionState();
       els.findingsSection.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -1947,6 +2415,7 @@
 
     els.findingsScopeClearBtn.addEventListener("click", () => {
       state.findingsScope = null;
+      state.findingsLimit = FINDINGS_PAGE_SIZE;
       renderFindingsList();
       saveSessionState();
     });

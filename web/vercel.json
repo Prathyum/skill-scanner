@@ -8,6 +8,10 @@
   },
   "rewrites": [
     {
+      "source": "/skill-scanner/api/(.*)",
+      "destination": "/api/$1"
+    },
+    {
       "source": "/skill-scanner/((?!api/).*)",
       "destination": "/$1"
     }
@@ -40,6 +44,15 @@
     },
     {
       "source": "/api/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-store"
+        }
+      ]
+    },
+    {
+      "source": "/skill-scanner/api/(.*)",
       "headers": [
         {
           "key": "Cache-Control",

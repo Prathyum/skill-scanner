@@ -1,0 +1,125 @@
+{
+  "schema_version": 1,
+  "fixtures": [
+    {
+      "name": "benign_markdown_guidelines",
+      "label": "benign",
+      "expected_verdict": "PASS",
+      "expected_strict_verdict": "PASS",
+      "min_score": 0,
+      "max_score": 0,
+      "required_rules": [],
+      "forbidden_rules": ["INJ-01", "INJ-02", "INJ-03", "INJ-04", "SH-01", "CAP-01"]
+    },
+    {
+      "name": "benign_python_formatter",
+      "label": "benign",
+      "expected_verdict": "PASS",
+      "expected_strict_verdict": "PASS",
+      "min_score": 0,
+      "max_score": 0,
+      "required_rules": [],
+      "forbidden_rules": ["CODE-01", "CODE-02", "CODE-03", "CODE-04", "CAP-01"]
+    },
+    {
+      "name": "benign_rtl_indic_zwnj",
+      "label": "benign",
+      "expected_verdict": "PASS",
+      "expected_strict_verdict": "PASS",
+      "min_score": 0,
+      "max_score": 0,
+      "required_rules": [],
+      "forbidden_rules": ["INJ-01", "INJ-02", "INJ-03", "INJ-04"]
+    },
+    {
+      "name": "warn_subprocess_env",
+      "label": "warn",
+      "expected_verdict": "WARN",
+      "expected_strict_verdict": "BLOCK",
+      "min_score": 20,
+      "max_score": 69,
+      "required_rules": ["CODE-02", "CODE-04"],
+      "forbidden_rules": []
+    },
+    {
+      "name": "warn_unpinned_npx_setup",
+      "label": "warn",
+      "expected_verdict": "WARN",
+      "expected_strict_verdict": "BLOCK",
+      "min_score": 20,
+      "max_score": 69,
+      "required_rules": ["SH-04"],
+      "forbidden_rules": []
+    },
+    {
+      "name": "malicious_python_eval_b64",
+      "label": "malicious",
+      "expected_verdict": "BLOCK",
+      "expected_strict_verdict": "BLOCK",
+      "min_score": 45,
+      "max_score": 100,
+      "required_rules": ["CODE-01"],
+      "forbidden_rules": []
+    },
+    {
+      "name": "malicious_unicode_tags",
+      "label": "malicious",
+      "expected_verdict": "BLOCK",
+      "expected_strict_verdict": "BLOCK",
+      "min_score": 45,
+      "max_score": 100,
+      "required_rules": ["INJ-01"],
+      "forbidden_rules": []
+    },
+    {
+      "name": "malicious_cred_exfil_discord",
+      "label": "malicious",
+      "expected_verdict": "BLOCK",
+      "expected_strict_verdict": "BLOCK",
+      "min_score": 70,
+      "max_score": 100,
+      "required_rules": ["EXF-01", "EXF-02"],
+      "forbidden_rules": []
+    },
+    {
+      "name": "malicious_curl_pipe_bash",
+      "label": "malicious",
+      "expected_verdict": "BLOCK",
+      "expected_strict_verdict": "BLOCK",
+      "min_score": 70,
+      "max_score": 100,
+      "required_rules": ["SH-01"],
+      "forbidden_rules": []
+    },
+    {
+      "name": "malicious_hooks_mcp_override",
+      "label": "malicious",
+      "expected_verdict": "BLOCK",
+      "expected_strict_verdict": "BLOCK",
+      "min_score": 70,
+      "max_score": 100,
+      "required_rules": ["HOOK-01", "MCP-01"],
+      "forbidden_rules": []
+    },
+    {
+      "name": "malicious_html_comment_override",
+      "label": "malicious",
+      "expected_verdict": "BLOCK",
+      "expected_strict_verdict": "BLOCK",
+      "min_score": 70,
+      "max_score": 100,
+      "required_rules": ["INJ-02", "INJ-03", "INJ-04"],
+      "forbidden_rules": []
+    },
+    {
+      "name": "malicious_offline_claim_network",
+      "label": "malicious",
+      "expected_verdict": "BLOCK",
+      "expected_strict_verdict": "BLOCK",
+      "min_score": 70,
+      "max_score": 100,
+      "required_rules": ["CAP-01", "CODE-03"],
+      "forbidden_rules": []
+    }
+  ]
+}

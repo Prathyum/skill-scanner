@@ -171,7 +171,13 @@ def _run_install_adapter(args: argparse.Namespace) -> int:
 
 def _run_install_safe(args: argparse.Namespace) -> int:
     from .intake import IntakeError
-    from .sanitizer import SanitizeError, UnsafeSkillError, install_safe
+    from .sanitizer import (
+        MultipleSkillsFoundError,
+        SanitizeError,
+        SkillNotFoundError,
+        UnsafeSkillError,
+        install_safe,
+    )
 
     try:
         result = install_safe(
@@ -186,6 +192,26 @@ def _run_install_safe(args: argparse.Namespace) -> int:
     except UnsafeSkillError as exc:
         print(f"skill-scan install-safe BLOCKED: {exc}", file=sys.stderr)
         return 20
+    except MultipleSkillsFoundError as exc:
+        print(f"skill-scan install-safe error: {exc}", file=sys.stderr)
+        if exc.candidates:
+            print("Available skill candidates:", file=sys.stderr)
+            for cand in exc.candidates:
+                cid = cand.get("id", cand.get("subpath", "."))
+                slug = cand.get("slug", "")
+                declared = cand.get("declared_name", "")
+                extra = f" (name: {declared})" if declared and declared != slug else ""
+                print(f"  - {cid} [slug: {slug}]{extra}", file=sys.stderr)
+        return 2
+    except SkillNotFoundError as exc:
+        print(f"skill-scan install-safe error: {exc}", file=sys.stderr)
+        if exc.candidates:
+            print("Available skill candidates:", file=sys.stderr)
+            for cand in exc.candidates:
+                cid = cand.get("id", cand.get("subpath", "."))
+                slug = cand.get("slug", "")
+                print(f"  - {cid} [slug: {slug}]", file=sys.stderr)
+        return 2
     except (IntakeError, SanitizeError, OSError, ValueError) as exc:
         print(f"skill-scan install-safe error: {exc}", file=sys.stderr)
         return 2

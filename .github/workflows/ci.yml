@@ -6,24 +6,43 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Python 3.13
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.13"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
         with:
           enable-cache: true
 
-      - name: Install dependencies
-        run: uv sync --all-packages --dev
+      - name: Install locked workspace dependencies
+        run: uv sync --locked --all-packages --dev
 
-      - name: Run unit tests
+      - name: Run unit tests, boundary checks, and corpus calibration
         run: uv run python -m unittest discover -s tests -v
+
+      - name: Verify package build and web mount smoke test
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          uv build --all-packages --out-dir dist-ci
+          uv run python -c "from fastapi.testclient import TestClient; from web.api.index import app; c = TestClient(app); assert c.get('/api/health').status_code == 200; assert c.get('/skill-scanner/api/health').status_code == 200"
+
+      - name: Audit dependencies for known advisories
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          uv export --locked --all-packages --no-emit-workspace --format requirements-txt --no-hashes -o requirements-ci.txt
+          uvx pip-audit -r requirements-ci.txt --no-deps

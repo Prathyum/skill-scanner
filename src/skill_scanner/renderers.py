@@ -4,8 +4,35 @@ from __future__ import annotations
 
 import json
 import os
+import re
 
-from .models import ScanReport, Severity
+from .models import ScanReport, Severity, redact_source_url
+
+
+def _md_code_span(text: str) -> str:
+    """Wrap text in a Markdown inline code span with a fence longer than any internal backtick run."""
+    cleaned = text.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+    max_run = max((len(match.group(0)) for match in re.finditer(r"`+", cleaned)), default=0)
+    fence = "`" * (max_run + 1)
+    if cleaned.startswith("`") or cleaned.endswith("`"):
+        return f"{fence} {cleaned} {fence}"
+    return f"{fence}{cleaned}{fence}"
+
+
+def _md_table_cell(text: str) -> str:
+    """Escape table pipe delimiters, HTML angle brackets, and line breaks for Markdown table cells."""
+    cleaned = text.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+    cleaned = cleaned.replace("\\", "\\\\")
+    cleaned = cleaned.replace("|", "\\|")
+    return cleaned.replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _md_escape_prose(text: str) -> str:
+    """Neutralize raw HTML tags, active Markdown link/image syntax, and line breaks in prose."""
+    cleaned = text.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+    cleaned = cleaned.replace("\\", "\\\\")
+    cleaned = cleaned.replace("<", "&lt;").replace(">", "&gt;")
+    return cleaned.replace("[", "\\[").replace("]", "\\]")
 
 
 def _sarif_level(severity: Severity) -> str:
@@ -28,7 +55,7 @@ def render_text(report: ScanReport, *, color: bool = False) -> str:
 
     lines = [
         f"Skill Scanner {report.scanner_version}",
-        f"Source:        {report.source}",
+        f"Source:        {redact_source_url(report.source)}",
         f"Verdict:       {verdict_disp} (score {report.score}/100, exit {report.exit_code})",
         f"Bundle SHA256: {report.bundle_sha256[:16]}... ({report.file_count} files)",
     ]
@@ -65,12 +92,16 @@ def render_json(report: ScanReport) -> str:
 def render_markdown(report: ScanReport) -> str:
     """Render portable Markdown security summary."""
     lines = [
-        f"# Skill Scan Report: `{report.verdict}` (Score {report.score}/100, Exit `{report.exit_code}`)",
+        (
+            f"# Skill Scan Report: {_md_code_span(str(report.verdict))} "
+            f"(Score {report.score}/100, Exit {_md_code_span(str(report.exit_code))})"
+        ),
         "",
-        f"- **Source:** `{report.source}`",
-        f"- **Bundle SHA-256:** `{report.bundle_sha256}`",
-        f"- **Files Scanned:** `{report.file_count}`" + (f" (`{report.truncated_files}` truncated)" if report.truncated_files else ""),
-        f"- **Declared Purpose:** {report.review_brief.declared_summary}",
+        f"- **Source:** {_md_code_span(redact_source_url(report.source))}",
+        f"- **Bundle SHA-256:** {_md_code_span(report.bundle_sha256)}",
+        f"- **Files Scanned:** {_md_code_span(str(report.file_count))}"
+        + (f" ({_md_code_span(str(report.truncated_files))} truncated)" if report.truncated_files else ""),
+        f"- **Declared Purpose:** {_md_escape_prose(report.review_brief.declared_summary)}",
         "",
         "## Capability Diff",
         "",
@@ -78,7 +109,12 @@ def render_markdown(report: ScanReport) -> str:
         "| :--- | :--- | :--- | :--- |",
     ]
     for row in report.capability_diff:
-        lines.append(f"| {row.dimension} | {row.declared} | {row.observed} | `{row.status}` |")
+        lines.append(
+            f"| {_md_table_cell(row.dimension)} "
+            f"| {_md_table_cell(row.declared)} "
+            f"| {_md_table_cell(row.observed)} "
+            f"| {_md_code_span(_md_table_cell(row.status))} |"
+        )
 
     lines.extend(["", "## Findings", ""])
     if not report.findings:
@@ -86,13 +122,16 @@ def render_markdown(report: ScanReport) -> str:
     else:
         for f in report.findings:
             loc = f"{f.file}:{f.line}" if f.line else f.file
-            lines.append(f"- **[{f.severity}] `{f.rule_id}`** (`{loc}`): {f.message}")
+            lines.append(
+                f"- **[{_md_escape_prose(str(f.severity))}] {_md_code_span(f.rule_id)}** "
+                f"({_md_code_span(loc)}): {_md_escape_prose(f.message)}"
+            )
             if f.snippet:
-                lines.append(f"  - Snippet: `{f.snippet}`")
+                lines.append(f"  - Snippet: {_md_code_span(f.snippet)}")
 
     lines.extend(["", "## Harness Review Questions", ""])
     for q in report.review_brief.audit_questions:
-        lines.append(f"- {q}")
+        lines.append(f"- {_md_escape_prose(q)}")
 
     return "\n".join(lines) + "\n"
 

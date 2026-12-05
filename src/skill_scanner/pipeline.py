@@ -16,7 +16,7 @@ from .capabilities import (
 )
 from .intake import stage_target
 from .inventory import build_inventory
-from .models import ScanReport
+from .models import ScanReport, Verdict, redact_source_url
 from .receipts import write_receipt
 from .sandbox import DynamicSandboxRunner, NullSandboxRunner
 from .semantic import NullSemanticReviewer, SemanticReviewer
@@ -61,9 +61,17 @@ def scan_target_detailed(
         score = compute_score(all_findings)
         verdict, exit_code = determine_verdict(all_findings, score, strict=strict)
         scanned_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        redacted_source = redact_source_url(staged.source)
+        raw_resolved_source = getattr(staged, "resolved_source", None)
+        resolved_source = (
+            redact_source_url(raw_resolved_source)
+            if isinstance(raw_resolved_source, str)
+            else raw_resolved_source
+        )
+        resolved_ref = getattr(staged, "resolved_ref", None)
 
         report = ScanReport(
-            source=staged.source,
+            source=redacted_source,
             bundle_sha256=inventory.bundle_sha256,
             scanned_at=scanned_at,
             scanner_version=__version__,
@@ -77,9 +85,16 @@ def scan_target_detailed(
             review_brief=review_brief,
             file_count=len(inventory.files),
             truncated_files=inventory.truncated_files,
+            resolved_source=resolved_source,
+            resolved_ref=resolved_ref,
         )
 
-        if write_receipt_file:
+        if (
+            write_receipt_file
+            and inventory.truncated_files == 0
+            and not report.error_message
+            and report.verdict != Verdict.ERROR
+        ):
             rec_path = write_receipt(report, cache_dir=cache_dir)
             report.receipt_path = str(rec_path)
 

@@ -4,20 +4,23 @@ from __future__ import annotations
 
 import asyncio
 import socket
+import tempfile
+import threading
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi import APIRouter, FastAPI, File, Form, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from skill_scanner import __version__
 from skill_scanner.intake import IntakeError
-from skill_scanner.sanitizer import SanitizeError, UnsafeSkillError
+from skill_scanner.sanitizer import MultipleSkillsFoundError, SanitizeError, UnsafeSkillError
 
 from .demos import stage_demo_fixture
 from .scanner_service import (
-    MultipleSkillsError,
+    ContentChangedError,
+    render_export_payload,
     run_scan_sync,
     run_sanitize_sync,
     safe_download_stem,
@@ -27,8 +30,11 @@ from .security import (
     MAX_UPLOAD_FILES,
     SCAN_TIMEOUT_SECONDS,
     SECURITY_HEADERS,
+    UPLOAD_MULTIPART_OVERHEAD_BYTES,
+    ConcurrencyLimitError,
     PayloadTooLargeError,
     RateLimitError,
+    ScanConcurrencyLimiter,
     SlidingWindowRateLimiter,
     WebValidationError,
     extract_client_ip,
@@ -38,6 +44,14 @@ from .security import (
 )
 
 PUBLIC_DIR = Path(__file__).resolve().parent.parent / "public"
+_UPLOAD_PATHS = frozenset(
+    {
+        "/api/scan/upload",
+        "/api/sanitize/upload",
+        "/skill-scanner/api/scan/upload",
+        "/skill-scanner/api/sanitize/upload",
+    }
+)
 
 app = FastAPI(
     title="Skill Scanner Web API",
@@ -47,7 +61,9 @@ app = FastAPI(
     openapi_url=None,
 )
 
+api_router = APIRouter()
 rate_limiter = SlidingWindowRateLimiter()
+scan_limiter = ScanConcurrencyLimiter()
 app.state.url_resolver = socket.getaddrinfo
 app.state.url_opener = None
 
@@ -55,6 +71,7 @@ app.state.url_opener = None
 class ScanUrlRequest(BaseModel):
     url: str
     strict: bool = False
+    include_exports: bool = False
 
 
 class SanitizeUrlRequest(BaseModel):
@@ -63,6 +80,8 @@ class SanitizeUrlRequest(BaseModel):
     skill_names: list[str] | None = None
     allow_warn: bool = False
     dry_run: bool = False
+    expected_bundle_sha256: str | None = None
+    expected_resolved_source: str | None = None
 
 
 class SanitizeDemoRequest(BaseModel):
@@ -70,16 +89,52 @@ class SanitizeDemoRequest(BaseModel):
     skill_names: list[str] | None = None
     allow_warn: bool = False
     dry_run: bool = False
+    expected_bundle_sha256: str | None = None
+
+
+class ExportRequest(BaseModel):
+    report: object
+    format: str = ""
+
+
+def _is_api_path(path: str) -> bool:
+    return path.startswith("/api/") or path.startswith("/skill-scanner/api/")
+
+
+def _apply_response_headers(response: Response, path: str) -> Response:
+    for key, value in SECURITY_HEADERS.items():
+        response.headers.setdefault(key, value)
+    if _is_api_path(path):
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.middleware("http")
 async def apply_security_headers(request: Request, call_next) -> Response:
+    path = request.url.path
+    if request.method == "POST" and (path in _UPLOAD_PATHS or _is_api_path(path)):
+        raw_cl = request.headers.get("content-length")
+        if raw_cl is not None:
+            try:
+                content_length = int(raw_cl.strip())
+            except ValueError:
+                return _apply_response_headers(
+                    _error_response(400, error="Invalid Content-Length header.", code="validation_error"),
+                    path,
+                )
+            max_body_bytes = get_max_upload_bytes() + UPLOAD_MULTIPART_OVERHEAD_BYTES
+            if content_length > max_body_bytes:
+                return _apply_response_headers(
+                    _error_response(
+                        413,
+                        error=f"Request payload ({content_length} bytes) exceeds {max_body_bytes} byte limit.",
+                        code="payload_too_large",
+                    ),
+                    path,
+                )
+
     response = await call_next(request)
-    for key, value in SECURITY_HEADERS.items():
-        response.headers.setdefault(key, value)
-    if request.url.path.startswith("/api/"):
-        response.headers["Cache-Control"] = "no-store"
-    return response
+    return _apply_response_headers(response, path)
 
 
 def _error_response(
@@ -116,13 +171,36 @@ async def handle_rate_limit(_request: Request, exc: RateLimitError) -> JSONRespo
     )
 
 
-@app.exception_handler(MultipleSkillsError)
-async def handle_multiple_skills(_request: Request, exc: MultipleSkillsError) -> JSONResponse:
+@app.exception_handler(ConcurrencyLimitError)
+async def handle_concurrency_limit(_request: Request, exc: ConcurrencyLimitError) -> JSONResponse:
+    return _error_response(
+        503,
+        error=str(exc),
+        code="service_unavailable",
+        headers={"Retry-After": str(exc.retry_after)},
+    )
+
+
+@app.exception_handler(ContentChangedError)
+async def handle_content_changed(_request: Request, exc: ContentChangedError) -> JSONResponse:
+    return _error_response(
+        409,
+        error=str(exc),
+        code="content_changed",
+        extra={
+            "expected_bundle_sha256": exc.expected_bundle_sha256,
+            "actual_bundle_sha256": exc.actual_bundle_sha256,
+        },
+    )
+
+
+@app.exception_handler(MultipleSkillsFoundError)
+async def handle_multiple_skills(_request: Request, exc: MultipleSkillsFoundError) -> JSONResponse:
     return _error_response(
         409,
         error=str(exc),
         code="multiple_skills",
-        extra={"available_skills": exc.available_skills},
+        extra={"available_skills": exc.candidates},
     )
 
 
@@ -166,10 +244,99 @@ def _enforce_rate_limit(request: Request) -> None:
         )
 
 
-async def _run_bounded(func, *args, **kwargs):
-    return await asyncio.wait_for(
-        asyncio.to_thread(func, *args, **kwargs),
-        timeout=SCAN_TIMEOUT_SECONDS,
+async def _run_bounded(
+    func,
+    *args,
+    tmp_dir: tempfile.TemporaryDirectory[str] | None = None,
+    **kwargs,
+):
+    try:
+        scan_limiter.try_acquire()
+    except Exception:
+        if tmp_dir is not None:
+            tmp_dir.cleanup()
+        raise
+
+    handoff_lock = threading.Lock()
+    handoff = {"entered": False, "abandoned": False}
+
+    def _worker():
+        with handoff_lock:
+            if handoff["abandoned"]:
+                return None
+            handoff["entered"] = True
+        try:
+            return func(*args, **kwargs)
+        finally:
+            try:
+                if tmp_dir is not None:
+                    tmp_dir.cleanup()
+            finally:
+                scan_limiter.release()
+
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(_worker),
+            timeout=SCAN_TIMEOUT_SECONDS,
+        )
+    except BaseException:
+        cleanup_here = False
+        with handoff_lock:
+            if not handoff["entered"]:
+                handoff["abandoned"] = True
+                cleanup_here = True
+        if cleanup_here:
+            try:
+                if tmp_dir is not None:
+                    tmp_dir.cleanup()
+            finally:
+                scan_limiter.release()
+        raise
+
+
+def _scan_url_worker(
+    raw_url: str,
+    *,
+    strict: bool,
+    include_exports: bool,
+    resolver,
+    opener,
+) -> dict[str, object]:
+    clean_url = validate_web_url(raw_url, resolver=resolver)
+    return run_scan_sync(
+        clean_url,
+        display_source=clean_url,
+        strict=strict,
+        include_exports=include_exports,
+        resolver=resolver,
+        opener=opener,
+    )
+
+
+def _sanitize_url_worker(
+    raw_url: str,
+    *,
+    skill_name: str | None,
+    skill_names: list[str] | None,
+    allow_warn: bool,
+    dry_run: bool,
+    expected_bundle_sha256: str | None,
+    expected_resolved_source: str | None,
+    resolver,
+    opener,
+) -> tuple[dict[str, object], bytes | None]:
+    clean_url = validate_web_url(raw_url, resolver=resolver)
+    return run_sanitize_sync(
+        clean_url,
+        display_source=clean_url,
+        skill_name=skill_name,
+        skill_names=skill_names,
+        allow_warn=allow_warn,
+        dry_run=dry_run,
+        expected_bundle_sha256=expected_bundle_sha256,
+        expected_resolved_source=expected_resolved_source,
+        resolver=resolver,
+        opener=opener,
     )
 
 
@@ -183,6 +350,7 @@ def _zip_or_manifest_response(manifest: dict[str, object], zip_bytes: bytes | No
         "X-Skill-Scanner-Skill": slug,
         "X-Skill-Scanner-Verdict": str(manifest.get("post_scan_verdict") or "PASS"),
         "X-Skill-Scanner-Score": str(manifest.get("post_scan_score", 0)),
+        "X-Skill-Scanner-Bundle-Sha256": str(manifest.get("bundle_sha256") or ""),
         "X-Skill-Scanner-Kept-Count": str(len(manifest.get("kept_files") or [])),
         "X-Skill-Scanner-Stripped-Count": str(manifest.get("stripped_count", 0)),
         "Cache-Control": "no-store",
@@ -190,7 +358,7 @@ def _zip_or_manifest_response(manifest: dict[str, object], zip_bytes: bytes | No
     return Response(content=zip_bytes, media_type="application/zip", headers=headers)
 
 
-@app.get("/api/health")
+@api_router.get("/health")
 async def health() -> dict[str, object]:
     return {
         "status": "ok",
@@ -201,86 +369,95 @@ async def health() -> dict[str, object]:
     }
 
 
-@app.post("/api/scan/url")
-async def scan_url(request: Request, payload: ScanUrlRequest) -> JSONResponse:
+@api_router.post("/scan/url")
+async def scan_url(
+    request: Request,
+    payload: ScanUrlRequest,
+    include_exports: bool = Query(default=False),
+) -> JSONResponse:
     _enforce_rate_limit(request)
     resolver = getattr(app.state, "url_resolver", socket.getaddrinfo)
     opener = getattr(app.state, "url_opener", None)
-    clean_url = validate_web_url(payload.url, resolver=resolver)
     result = await _run_bounded(
-        run_scan_sync,
-        clean_url,
-        display_source=clean_url,
+        _scan_url_worker,
+        payload.url,
         strict=payload.strict,
+        include_exports=payload.include_exports or include_exports,
         resolver=resolver,
         opener=opener,
     )
     return JSONResponse(status_code=200, content=result)
 
 
-@app.post("/api/scan/upload")
+@api_router.post("/scan/upload")
 async def scan_upload(
     request: Request,
     files: list[UploadFile] = File(...),
     paths: list[str] | None = Form(default=None),
     strict: bool = Form(default=False),
+    include_exports: bool = Query(default=False),
 ) -> JSONResponse:
     _enforce_rate_limit(request)
+    scan_limiter.check_capacity()
     tmp_dir, target_path, display_source = await stage_uploads(
         files,
         paths,
         max_bytes=get_max_upload_bytes(),
         max_files=MAX_UPLOAD_FILES,
     )
-    try:
-        result = await _run_bounded(
-            run_scan_sync,
-            str(target_path),
-            display_source=display_source,
-            strict=strict,
-        )
-        return JSONResponse(status_code=200, content=result)
-    finally:
-        tmp_dir.cleanup()
+    result = await _run_bounded(
+        run_scan_sync,
+        str(target_path),
+        display_source=display_source,
+        strict=strict,
+        include_exports=include_exports,
+        tmp_dir=tmp_dir,
+    )
+    return JSONResponse(status_code=200, content=result)
 
 
-@app.post("/api/scan/demo/{demo_id}")
-async def scan_demo(request: Request, demo_id: str, strict: bool = False) -> JSONResponse:
+@api_router.post("/scan/demo/{demo_id}")
+async def scan_demo(
+    request: Request,
+    demo_id: str,
+    strict: bool = False,
+    include_exports: bool = Query(default=False),
+) -> JSONResponse:
     _enforce_rate_limit(request)
+    scan_limiter.check_capacity()
     tmp_dir, target_path, display_source = stage_demo_fixture(demo_id)
-    try:
-        result = await _run_bounded(
-            run_scan_sync,
-            str(target_path),
-            display_source=display_source,
-            strict=strict,
-        )
-        return JSONResponse(status_code=200, content=result)
-    finally:
-        tmp_dir.cleanup()
+    result = await _run_bounded(
+        run_scan_sync,
+        str(target_path),
+        display_source=display_source,
+        strict=strict,
+        include_exports=include_exports,
+        tmp_dir=tmp_dir,
+    )
+    return JSONResponse(status_code=200, content=result)
 
 
-@app.post("/api/sanitize/url")
+@api_router.post("/sanitize/url")
 async def sanitize_url(request: Request, payload: SanitizeUrlRequest) -> Response:
     _enforce_rate_limit(request)
     resolver = getattr(app.state, "url_resolver", socket.getaddrinfo)
     opener = getattr(app.state, "url_opener", None)
-    clean_url = validate_web_url(payload.url, resolver=resolver)
     manifest, zip_bytes = await _run_bounded(
-        run_sanitize_sync,
-        clean_url,
-        display_source=clean_url,
+        _sanitize_url_worker,
+        payload.url,
         skill_name=payload.skill_name,
         skill_names=payload.skill_names,
         allow_warn=payload.allow_warn,
         dry_run=payload.dry_run,
+        expected_bundle_sha256=payload.expected_bundle_sha256,
+        expected_resolved_source=payload.expected_resolved_source,
         resolver=resolver,
         opener=opener,
     )
     return _zip_or_manifest_response(manifest, zip_bytes)
 
 
-@app.post("/api/sanitize/upload")
+@api_router.post("/sanitize/upload")
 async def sanitize_upload(
     request: Request,
     files: list[UploadFile] = File(...),
@@ -289,51 +466,65 @@ async def sanitize_upload(
     skill_names: list[str] | None = Form(default=None),
     allow_warn: bool = Form(default=False),
     dry_run: bool = Form(default=False),
+    expected_bundle_sha256: str | None = Form(default=None),
+    expected_resolved_source: str | None = Form(default=None),
 ) -> Response:
     _enforce_rate_limit(request)
+    scan_limiter.check_capacity()
     tmp_dir, target_path, display_source = await stage_uploads(
         files,
         paths,
         max_bytes=get_max_upload_bytes(),
         max_files=MAX_UPLOAD_FILES,
     )
-    try:
-        manifest, zip_bytes = await _run_bounded(
-            run_sanitize_sync,
-            str(target_path),
-            display_source=display_source,
-            skill_name=skill_name,
-            skill_names=skill_names,
-            allow_warn=allow_warn,
-            dry_run=dry_run,
-        )
-        return _zip_or_manifest_response(manifest, zip_bytes)
-    finally:
-        tmp_dir.cleanup()
+    manifest, zip_bytes = await _run_bounded(
+        run_sanitize_sync,
+        str(target_path),
+        display_source=display_source,
+        skill_name=skill_name,
+        skill_names=skill_names,
+        allow_warn=allow_warn,
+        dry_run=dry_run,
+        expected_bundle_sha256=expected_bundle_sha256,
+        expected_resolved_source=expected_resolved_source,
+        tmp_dir=tmp_dir,
+    )
+    return _zip_or_manifest_response(manifest, zip_bytes)
 
 
-@app.post("/api/sanitize/demo/{demo_id}")
+@api_router.post("/sanitize/demo/{demo_id}")
 async def sanitize_demo(
     request: Request,
     demo_id: str,
     payload: SanitizeDemoRequest | None = None,
 ) -> Response:
     _enforce_rate_limit(request)
+    scan_limiter.check_capacity()
     opts = payload or SanitizeDemoRequest()
     tmp_dir, target_path, display_source = stage_demo_fixture(demo_id)
-    try:
-        manifest, zip_bytes = await _run_bounded(
-            run_sanitize_sync,
-            str(target_path),
-            display_source=display_source,
-            skill_name=opts.skill_name,
-            skill_names=opts.skill_names,
-            allow_warn=opts.allow_warn,
-            dry_run=opts.dry_run,
-        )
-        return _zip_or_manifest_response(manifest, zip_bytes)
-    finally:
-        tmp_dir.cleanup()
+    manifest, zip_bytes = await _run_bounded(
+        run_sanitize_sync,
+        str(target_path),
+        display_source=display_source,
+        skill_name=opts.skill_name,
+        skill_names=opts.skill_names,
+        allow_warn=opts.allow_warn,
+        dry_run=opts.dry_run,
+        expected_bundle_sha256=opts.expected_bundle_sha256,
+        tmp_dir=tmp_dir,
+    )
+    return _zip_or_manifest_response(manifest, zip_bytes)
+
+
+@api_router.post("/export")
+async def export_report(request: Request, payload: ExportRequest) -> JSONResponse:
+    _enforce_rate_limit(request)
+    result = render_export_payload(payload.report, payload.format)
+    return JSONResponse(status_code=200, content=result)
+
+
+app.include_router(api_router, prefix="/api")
+app.include_router(api_router, prefix="/skill-scanner/api")
 
 
 if PUBLIC_DIR.is_dir():

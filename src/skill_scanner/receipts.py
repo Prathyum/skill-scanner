@@ -12,9 +12,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
+from . import __version__
 from .intake import IntakeError, stage_target
 from .inventory import build_inventory
-from .models import Receipt, ScanReport
+from .models import POLICY_VERSION, Receipt, ScanReport, redact_source_url
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
@@ -80,7 +81,9 @@ def write_receipt(
         scanned_at=_format_iso_utc(now),
         expires_at=_format_iso_utc(expires),
         scanner_version=report.scanner_version,
-        source=report.source,
+        policy_version=POLICY_VERSION,
+        complete=(report.truncated_files == 0 and not report.error_message),
+        source=redact_source_url(report.source),
         verdict=str(report.verdict),
         score=report.score,
         user_approved=user_approved,
@@ -105,11 +108,18 @@ def load_receipt(bundle_sha256: str, *, cache_dir: Path | None = None) -> Receip
         return None
 
 
-def compute_path_bundle_sha256(path: Path) -> str:
-    """Recompute bundle SHA-256 on a local skill/plugin path without executing code."""
+def _inspect_path_bundle(path: Path) -> tuple[str, int]:
+    """Recompute bundle SHA-256 and truncation count on a local path without executing code."""
     with stage_target(str(path)) as staged:
         inv = build_inventory(staged)
-        return inv.bundle_sha256
+        truncated = max(staged.truncated_files, inv.truncated_files)
+        return inv.bundle_sha256, truncated
+
+
+def compute_path_bundle_sha256(path: Path) -> str:
+    """Recompute bundle SHA-256 on a local skill/plugin path without executing code."""
+    bundle_sha256, _ = _inspect_path_bundle(path)
+    return bundle_sha256
 
 
 def verify_bundle_receipt(
@@ -118,11 +128,21 @@ def verify_bundle_receipt(
     cache_dir: Path | None = None,
     now: datetime | None = None,
 ) -> tuple[str, int, Receipt | None]:
-    """Verify current directory hash against unexpired scan receipt."""
+    """Verify current directory hash against unexpired, complete, policy-bound scan receipt."""
     current_time = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    bundle_sha256 = compute_path_bundle_sha256(path)
+    bundle_sha256, truncated_files = _inspect_path_bundle(path)
+    if truncated_files > 0:
+        return "unverified", 10, None
+
     receipt = load_receipt(bundle_sha256, cache_dir=cache_dir)
     if receipt is None:
+        return "unverified", 10, None
+
+    if (
+        not receipt.complete
+        or receipt.policy_version != POLICY_VERSION
+        or receipt.scanner_version != __version__
+    ):
         return "unverified", 10, None
 
     try:
@@ -149,6 +169,25 @@ def verify_bundle_receipt(
     return "unverified", 10, receipt
 
 
+def _save_approved_receipt(receipt: Receipt, cache_dir: Path | None) -> Receipt:
+    updated = Receipt(
+        schema_version=receipt.schema_version,
+        bundle_sha256=receipt.bundle_sha256,
+        scanned_at=receipt.scanned_at,
+        expires_at=receipt.expires_at,
+        scanner_version=receipt.scanner_version,
+        policy_version=receipt.policy_version,
+        complete=receipt.complete,
+        source=receipt.source,
+        verdict=receipt.verdict,
+        score=receipt.score,
+        user_approved=True,
+        approved_at=_format_iso_utc(datetime.now(timezone.utc)),
+    )
+    _persist_receipt(updated, cache_dir)
+    return updated
+
+
 def approve_receipt(
     target: str,
     *,
@@ -166,32 +205,30 @@ def approve_receipt(
         if not path.exists():
             raise ApprovalDeniedError(f"Target path does not exist: {target}")
         try:
-            bundle_sha256 = compute_path_bundle_sha256(path)
+            bundle_sha256, truncated_files = _inspect_path_bundle(path)
         except IntakeError as exc:
             raise ApprovalDeniedError(f"Cannot hash target {target}: {exc}") from exc
+        if truncated_files > 0:
+            raise ApprovalDeniedError(
+                f"Cannot approve incomplete target {target} ({truncated_files} files skipped past resource cap)."
+            )
 
     receipt = load_receipt(bundle_sha256, cache_dir=cache_dir)
     if receipt is None:
         raise ApprovalDeniedError(f"No receipt found for {bundle_sha256}. Run 'skill-scan scan' first.")
 
+    if not receipt.complete:
+        raise ApprovalDeniedError("Cannot approve an incomplete receipt; re-scan target first.")
+    if receipt.policy_version != POLICY_VERSION or receipt.scanner_version != __version__:
+        raise ApprovalDeniedError(
+            "Cannot approve receipt with mismatched policy or scanner version; re-scan target first."
+        )
+
     if receipt.verdict == "PASS":
         return receipt, 0
 
     if receipt.verdict == "WARN":
-        updated = Receipt(
-            schema_version=receipt.schema_version,
-            bundle_sha256=receipt.bundle_sha256,
-            scanned_at=receipt.scanned_at,
-            expires_at=receipt.expires_at,
-            scanner_version=receipt.scanner_version,
-            source=receipt.source,
-            verdict=receipt.verdict,
-            score=receipt.score,
-            user_approved=True,
-            approved_at=_format_iso_utc(datetime.now(timezone.utc)),
-        )
-        _persist_receipt(updated, cache_dir)
-        return updated, 0
+        return _save_approved_receipt(receipt, cache_dir), 0
 
     if receipt.verdict == "BLOCK":
         if not force_unsafe:
@@ -211,19 +248,6 @@ def approve_receipt(
         if reply != "OVERRIDE BLOCK":
             raise ApprovalDeniedError("Confirmation did not match 'OVERRIDE BLOCK'; approval denied.")
 
-        updated = Receipt(
-            schema_version=receipt.schema_version,
-            bundle_sha256=receipt.bundle_sha256,
-            scanned_at=receipt.scanned_at,
-            expires_at=receipt.expires_at,
-            scanner_version=receipt.scanner_version,
-            source=receipt.source,
-            verdict=receipt.verdict,
-            score=receipt.score,
-            user_approved=True,
-            approved_at=_format_iso_utc(datetime.now(timezone.utc)),
-        )
-        _persist_receipt(updated, cache_dir)
-        return updated, 0
+        return _save_approved_receipt(receipt, cache_dir), 0
 
     raise ApprovalDeniedError(f"Cannot approve receipt with verdict '{receipt.verdict}'.")

@@ -14,25 +14,58 @@ from typing import Callable
 
 from fastapi import UploadFile
 
-from skill_scanner.intake import stage_target
-from skill_scanner.models import ScanReport, Severity
+from skill_scanner.intake import StagedBundle, stage_target
+from skill_scanner.inventory import build_inventory
+from skill_scanner.models import (
+    BundleInventory,
+    CapabilityDiffItem,
+    DeclaredCapabilities,
+    Finding,
+    ObservedCapabilities,
+    ReviewBrief,
+    ScanReport,
+    Severity,
+    Verdict,
+)
 from skill_scanner.pipeline import scan_target_detailed
 from skill_scanner.renderers import render_markdown, render_sarif
-from skill_scanner.sanitizer import SanitizeError, UnsafeSkillError, discover_skill_candidates, install_safe
+from skill_scanner.sanitizer import (
+    MultipleSkillsFoundError,
+    SanitizeError,
+    SkillNotFoundError,
+    UnsafeSkillError,
+    discover_skill_candidates_from_inventory,
+    sanitize_staged_candidate,
+    validate_skill_slug,
+)
+from skill_scanner.verdict import compute_score, determine_verdict
 
 from .security import PayloadTooLargeError, WebValidationError, normalize_upload_relpath
 
 _ARCHIVE_SUFFIXES = (".zip", ".tar.gz", ".tgz")
 _DOWNLOAD_SLUG_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _CHUNK_BYTES = 65_536
+_VERDICT_TO_SKILL_STATUS = {
+    str(Verdict.PASS): "clean",
+    str(Verdict.WARN): "warn",
+    str(Verdict.BLOCK): "block",
+}
+_EXPORTS_AVAILABLE = ["markdown", "sarif", "json", "html"]
 
 
-class MultipleSkillsError(SanitizeError):
-    """Target bundle contains multiple skills and needs explicit skill_name selection."""
+class ContentChangedError(Exception):
+    """Target bundle digest or resolved source changed since scan (HTTP 409)."""
 
-    def __init__(self, message: str, available_skills: list[str]) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        expected_bundle_sha256: str,
+        actual_bundle_sha256: str,
+    ) -> None:
         super().__init__(message)
-        self.available_skills = available_skills
+        self.expected_bundle_sha256 = expected_bundle_sha256
+        self.actual_bundle_sha256 = actual_bundle_sha256
 
 
 def safe_download_stem(skill_name: str | None) -> str:
@@ -54,8 +87,9 @@ def build_scan_response(
     *,
     display_source: str,
     duration_ms: int,
+    include_exports: bool = False,
 ) -> dict[str, object]:
-    """Build sanitized JSON payload with telemetry summaries and inline exports."""
+    """Build sanitized JSON payload with telemetry summaries and optional exports."""
     clean_report = dataclasses.replace(report, source=display_source, receipt_path=None)
 
     severity_counts: dict[str, int] = {str(sev): 0 for sev in Severity}
@@ -79,24 +113,22 @@ def build_scan_response(
         for idx, _f in skill_findings:
             matched_finding_ids.add(idx)
 
+        only_findings = [f for _idx, f in skill_findings]
         max_sev = (
-            max((f.severity for _idx, f in skill_findings), key=lambda s: s.rank)
-            if skill_findings
+            max((f.severity for f in only_findings), key=lambda s: s.rank)
+            if only_findings
             else None
         )
-        weight_sum = sum(f.weight for _idx, f in skill_findings)
-        if max_sev == Severity.CRITICAL or weight_sum >= 70:
-            skill_status = "block"
-        elif max_sev in {Severity.HIGH, Severity.MEDIUM} or weight_sum >= 20:
-            skill_status = "warn"
-        else:
-            skill_status = "clean"
+        skill_score = compute_score(only_findings)
+        skill_verdict, _skill_code = determine_verdict(only_findings, skill_score)
+        skill_status = _VERDICT_TO_SKILL_STATUS.get(str(skill_verdict), "block")
 
         enriched_skills.append(
             {
                 **skill,
                 "finding_count": len(skill_findings),
                 "max_severity": str(max_sev) if max_sev is not None else None,
+                "score": skill_score,
                 "status": skill_status,
             }
         )
@@ -108,7 +140,7 @@ def build_scan_response(
         surface = str(entry.get("surface_type", "other"))
         surface_counts[surface] = surface_counts.get(surface, 0) + 1
 
-    return {
+    payload: dict[str, object] = {
         "report": clean_report.to_dict(),
         "summary": {
             "severity_counts": severity_counts,
@@ -120,11 +152,14 @@ def build_scan_response(
             "repo_level_finding_count": repo_level_finding_count,
             "duration_ms": duration_ms,
         },
-        "exports": {
+        "exports_available": list(_EXPORTS_AVAILABLE),
+    }
+    if include_exports:
+        payload["exports"] = {
             "markdown": render_markdown(clean_report),
             "sarif": json.loads(render_sarif(clean_report)),
-        },
-    }
+        }
+    return payload
 
 
 def _strip_common_top_dir(rel_paths: list[str]) -> tuple[list[str], str | None]:
@@ -224,6 +259,7 @@ def run_scan_sync(
     *,
     display_source: str,
     strict: bool,
+    include_exports: bool = False,
     resolver: Callable[..., list[object]] = socket.getaddrinfo,
     opener: Callable[[str, dict[str, str], float], object] | None = None,
     duration_ms_fn: Callable[[], int] | None = None,
@@ -250,19 +286,100 @@ def run_scan_sync(
         detected_skills,
         display_source=display_source,
         duration_ms=elapsed_ms,
+        include_exports=include_exports,
     )
 
 
-def _parse_multiple_skills_error(message: str, local_target: Path | None) -> list[str]:
-    if local_target is not None and local_target.is_dir():
-        cands = discover_skill_candidates(local_target)
-        if cands:
-            return [c["slug"] for c in cands]
-    marker = "Multiple skills found in target ("
-    if marker in message:
-        inner = message.split(marker, 1)[1].split("). Pass", 1)[0]
-        return [item.strip() for item in inner.split(",") if item.strip()]
-    return []
+def _verify_expected_binding(
+    inventory: BundleInventory,
+    *,
+    staged_resolved_source: str | None,
+    expected_bundle_sha256: str | None,
+    expected_resolved_source: str | None,
+) -> None:
+    """Enforce immutable bundle SHA-256 (and optional resolved_source) binding."""
+    cleaned_sha = (expected_bundle_sha256 or "").strip().lower()
+    if cleaned_sha and inventory.bundle_sha256.lower() != cleaned_sha:
+        raise ContentChangedError(
+            (
+                f"Target bundle content changed since scan "
+                f"(expected {cleaned_sha[:12]}..., got {inventory.bundle_sha256[:12]}...). "
+                "Please run a fresh scan."
+            ),
+            expected_bundle_sha256=cleaned_sha,
+            actual_bundle_sha256=inventory.bundle_sha256,
+        )
+
+    cleaned_src = (expected_resolved_source or "").strip()
+    if cleaned_src and staged_resolved_source != cleaned_src:
+        raise ContentChangedError(
+            (
+                f"Target resolved source changed since scan "
+                f"(expected {cleaned_src}, got {staged_resolved_source or 'none'}). "
+                "Please run a fresh scan."
+            ),
+            expected_bundle_sha256=cleaned_sha,
+            actual_bundle_sha256=inventory.bundle_sha256,
+        )
+
+
+def _resolve_multi_candidates(
+    candidates: list[dict[str, str]],
+    *,
+    skill_name: str | None,
+    skill_names: list[str] | None,
+    root_dir_name: str,
+) -> list[dict[str, str]]:
+    if skill_name == "__all_clean__" and not skill_names:
+        return list(candidates)
+
+    seen_ids: set[str] = set()
+    selected: list[dict[str, str]] = []
+    avail_slugs = ", ".join(c["slug"] for c in candidates)
+
+    for raw in skill_names or []:
+        cleaned = raw.strip()
+        if not cleaned:
+            continue
+
+        exact_id = [c for c in candidates if c["id"] == cleaned]
+        if not exact_id:
+            exact_id = [c for c in candidates if c["id"].lower() == cleaned.lower()]
+        if len(exact_id) == 1:
+            cand = exact_id[0]
+        else:
+            wanted_lower = cleaned.lower()
+            matches: list[dict[str, str]] = []
+            for cand_item in candidates:
+                subpath = cand_item["subpath"]
+                dir_name = root_dir_name if subpath == "." else Path(subpath).name
+                if (
+                    cand_item["slug"].lower() == wanted_lower
+                    or (cand_item.get("declared_name") and cand_item["declared_name"].lower() == wanted_lower)
+                    or dir_name.lower() == wanted_lower
+                ):
+                    matches.append(cand_item)
+            if not matches:
+                raise SkillNotFoundError(
+                    f"Skill '{cleaned}' not found. Available: {avail_slugs}",
+                    requested=cleaned,
+                    candidates=candidates,
+                )
+            if len(matches) > 1:
+                avail_ids = ", ".join(c["id"] for c in matches)
+                raise MultipleSkillsFoundError(
+                    f"Multiple skills match '{cleaned}' ({avail_ids}). Select by candidate id.",
+                    candidates=matches,
+                )
+            cand = matches[0]
+
+        if cand["id"] not in seen_ids:
+            seen_ids.add(cand["id"])
+            selected.append(cand)
+
+    if not selected:
+        raise SanitizeError("Select at least one skill to sanitize.")
+    return selected
 
 
 def _derive_bundle_slug(display_source: str) -> str:
@@ -281,149 +398,144 @@ def _derive_bundle_slug(display_source: str) -> str:
 
 
 def _run_multi_sanitize(
-    target: str,
+    staged: StagedBundle,
+    inventory: BundleInventory,
     *,
     display_source: str,
     skill_name: str | None,
     skill_names: list[str] | None,
     allow_warn: bool,
     dry_run: bool,
-    resolver: Callable[..., list[object]],
-    opener: Callable[[str, dict[str, str], float], object] | None,
 ) -> tuple[dict[str, object], bytes | None]:
-    with stage_target(target, resolver=resolver, opener=opener) as staged:
-        candidates = discover_skill_candidates(staged.root_path)
-        if not candidates:
-            raise SanitizeError(f"No SKILL.md found inside target: {display_source}")
+    candidates = discover_skill_candidates_from_inventory(inventory)
+    if not candidates:
+        raise SkillNotFoundError(
+            f"No SKILL.md found inside target: {display_source}",
+            candidates=[],
+        )
 
-        all_slugs = [c["slug"] for c in candidates]
-        slug_map = {c["slug"].lower(): c for c in candidates}
+    selected_candidates = _resolve_multi_candidates(
+        candidates,
+        skill_name=skill_name,
+        skill_names=skill_names,
+        root_dir_name=staged.root_path.name,
+    )
 
-        if skill_name == "__all_clean__" and not skill_names:
-            requested_slugs = list(all_slugs)
-        else:
-            seen: set[str] = set()
-            requested_slugs = []
-            for raw in skill_names or []:
-                cleaned = raw.strip()
-                if not cleaned:
-                    continue
-                cand = slug_map.get(cleaned.lower())
-                if cand is None:
-                    avail = ", ".join(all_slugs)
-                    raise SanitizeError(f"Skill '{cleaned}' not found. Available: {avail}")
-                canon = cand["slug"]
-                if canon not in seen:
-                    seen.add(canon)
-                    requested_slugs.append(canon)
-            if not requested_slugs:
-                raise SanitizeError("Select at least one skill to sanitize.")
+    selected_ids = {c["id"] for c in selected_candidates}
+    selected_subpaths = [c["subpath"] for c in selected_candidates]
 
-        requested_set = set(requested_slugs)
-        selected_subpaths = [slug_map[s.lower()]["subpath"] for s in requested_slugs]
+    included_skills: list[str] = []
+    skipped_skills: list[dict[str, str]] = []
+    kept_files: list[str] = []
+    stripped_items: list[dict[str, str]] = []
+    sanitized_files: list[dict[str, object]] = []
+    verdicts: list[str] = []
+    scores: list[int] = []
 
-        included_skills: list[str] = []
-        skipped_skills: list[dict[str, str]] = []
-        kept_files: list[str] = []
-        stripped_items: list[dict[str, str]] = []
-        sanitized_files: list[dict[str, object]] = []
-        verdicts: list[str] = []
-        scores: list[int] = []
+    # Record repo-level harness/hook/rule files stripped outside selected skills
+    repo_harness_names = {"hooks.json", "mcp_config.json", ".mcp.json", "plugin.json", "AGENTS.md", "GEMINI.md", "CLAUDE.md"}
+    repo_harness_dirs = {"hooks", "rules", ".claude-plugin", ".antigravity-plugin", ".gemini-plugin"}
+    for sf in staged.files:
+        if any(_file_in_subpath(sf.rel_path, sub) for sub in selected_subpaths):
+            continue
+        parts = sf.rel_path.split("/")
+        fname = parts[-1]
+        if fname in repo_harness_names or any(p in repo_harness_dirs for p in parts[:-1]):
+            stripped_items.append(
+                {"path": sf.rel_path, "reason": "Stripped repo-level hook, config, or rule file"}
+            )
 
-        # Record repo-level harness/hook/rule files stripped outside selected skills
-        repo_harness_names = {"hooks.json", "mcp_config.json", ".mcp.json", "plugin.json", "AGENTS.md", "GEMINI.md", "CLAUDE.md"}
-        repo_harness_dirs = {"hooks", "rules", ".claude-plugin", ".antigravity-plugin", ".gemini-plugin"}
-        for sf in staged.files:
-            if any(_file_in_subpath(sf.rel_path, sub) for sub in selected_subpaths):
+    # Note unselected skills
+    for c in candidates:
+        if c["id"] not in selected_ids:
+            skipped_skills.append(
+                {"skill_name": c["slug"], "id": c["id"], "reason": "Excluded from selection"}
+            )
+
+    with tempfile.TemporaryDirectory(prefix="skill-web-safe-multi-") as out_tmp:
+        dest_root = Path(out_tmp).resolve()
+        for cand in selected_candidates:
+            folder_slug = validate_skill_slug(cand["slug"])
+            skill_dest = dest_root / folder_slug
+            try:
+                manifest = sanitize_staged_candidate(
+                    staged,
+                    inventory,
+                    candidate_id_or_name=cand["id"],
+                    allow_warn=allow_warn,
+                    dest_dir=skill_dest,
+                    dry_run=dry_run,
+                    force=True,
+                    write_receipt_file=False,
+                    source_display=display_source,
+                )
+            except (UnsafeSkillError, SanitizeError) as exc:
+                skipped_skills.append({"skill_name": folder_slug, "id": cand["id"], "reason": str(exc)})
                 continue
-            parts = sf.rel_path.split("/")
-            fname = parts[-1]
-            if fname in repo_harness_names or any(p in repo_harness_dirs for p in parts[:-1]):
-                stripped_items.append(
-                    {"path": sf.rel_path, "reason": "Stripped repo-level hook, config, or rule file"}
-                )
 
-        # Note unselected skills
-        for c in candidates:
-            if c["slug"] not in requested_set:
-                skipped_skills.append(
-                    {"skill_name": c["slug"], "reason": "Excluded from selection"}
-                )
-
-        with tempfile.TemporaryDirectory(prefix="skill-web-safe-multi-") as out_tmp:
-            dest_root = Path(out_tmp).resolve()
-            for slug in requested_slugs:
-                skill_dest = dest_root / slug
-                try:
-                    manifest = install_safe(
-                        str(staged.root_path),
-                        skill_name=slug,
-                        dest=skill_dest,
-                        allow_warn=allow_warn,
-                        dry_run=dry_run,
-                        force=True,
-                        write_receipt_file=False,
-                    )
-                except (UnsafeSkillError, SanitizeError) as exc:
-                    skipped_skills.append({"skill_name": slug, "reason": str(exc)})
-                    continue
-
-                included_skills.append(slug)
-                verdicts.append(str(manifest.get("post_scan_verdict") or "PASS"))
-                scores.append(int(manifest.get("post_scan_score") or 0))
-                for p in manifest.get("kept_files") or []:
-                    kept_files.append(f"{slug}/{p}")
-                for item in manifest.get("stripped_items") or []:
-                    if item.get("reason") != "Outside isolated skill directory":
-                        stripped_items.append(
-                            {
-                                "path": f"{slug}/{item.get('path', '')}",
-                                "reason": str(item.get("reason") or ""),
-                            }
-                        )
-                for item in manifest.get("sanitized_files") or []:
-                    sanitized_files.append(
+            actual_slug = validate_skill_slug(str(manifest.get("skill_name") or folder_slug))
+            included_skills.append(actual_slug)
+            verdicts.append(str(manifest.get("post_scan_verdict") or "PASS"))
+            scores.append(int(manifest.get("post_scan_score") or 0))
+            for p in manifest.get("kept_files") or []:
+                kept_files.append(f"{actual_slug}/{p}")
+            for item in manifest.get("stripped_items") or []:
+                if item.get("reason") != "Outside isolated skill directory":
+                    stripped_items.append(
                         {
-                            "path": f"{slug}/{item.get('path', '')}",
-                            "actions": item.get("actions") or [],
+                            "path": f"{actual_slug}/{item.get('path', '')}",
+                            "reason": str(item.get("reason") or ""),
                         }
                     )
+            for item in manifest.get("sanitized_files") or []:
+                sanitized_files.append(
+                    {
+                        "path": f"{actual_slug}/{item.get('path', '')}",
+                        "actions": item.get("actions") or [],
+                    }
+                )
 
-            if not included_skills:
-                raise UnsafeSkillError("No clean skills could be extracted from this target.")
+        if not included_skills:
+            raise UnsafeSkillError("No clean skills could be extracted from this target.")
 
-            bundle_slug = f"{_derive_bundle_slug(display_source)}-clean-skills"
-            post_verdict = "WARN" if "WARN" in verdicts else "PASS"
-            post_score = max(scores) if scores else 0
-            out_manifest: dict[str, object] = {
-                "status": "dry_run" if dry_run else "sanitized",
-                "dry_run": dry_run,
-                "multi_skill_mode": True,
-                "skill_name": bundle_slug,
-                "source": display_source,
-                "included_skills": included_skills,
-                "skipped_skills": skipped_skills,
-                "kept_files": sorted(kept_files),
-                "stripped_count": len(stripped_items),
-                "stripped_items": stripped_items,
-                "sanitized_files": sanitized_files,
-                "post_scan_verdict": post_verdict,
-                "post_scan_score": post_score,
-            }
+        bundle_slug = f"{_derive_bundle_slug(display_source)}-clean-skills"
+        post_verdict = "WARN" if "WARN" in verdicts else "PASS"
+        post_score = max(scores) if scores else 0
+        out_manifest: dict[str, object] = {
+            "status": "dry_run" if dry_run else "sanitized",
+            "dry_run": dry_run,
+            "multi_skill_mode": True,
+            "skill_name": bundle_slug,
+            "source": display_source,
+            "bundle_sha256": inventory.bundle_sha256,
+            "included_skills": included_skills,
+            "skipped_skills": skipped_skills,
+            "kept_files": sorted(kept_files),
+            "stripped_count": len(stripped_items),
+            "stripped_items": stripped_items,
+            "sanitized_files": sanitized_files,
+            "post_scan_verdict": post_verdict,
+            "post_scan_score": post_score,
+        }
+        if staged.resolved_source is not None:
+            out_manifest["resolved_source"] = staged.resolved_source
+        if staged.resolved_ref is not None:
+            out_manifest["resolved_ref"] = staged.resolved_ref
 
-            if dry_run:
-                return out_manifest, None
+        if dry_run:
+            return out_manifest, None
 
-            buf = io.BytesIO()
-            with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
-                for file_path in sorted(p for p in dest_root.rglob("*") if p.is_file()):
-                    rel_posix = file_path.relative_to(dest_root).as_posix()
-                    info = zipfile.ZipInfo(rel_posix, date_time=(2026, 1, 1, 0, 0, 0))
-                    info.compress_type = zipfile.ZIP_DEFLATED
-                    info.external_attr = 0o644 << 16
-                    zf.writestr(info, file_path.read_bytes())
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for file_path in sorted(p for p in dest_root.rglob("*") if p.is_file()):
+                rel_posix = file_path.relative_to(dest_root).as_posix()
+                validate_skill_slug(rel_posix.split("/", 1)[0])
+                info = zipfile.ZipInfo(rel_posix, date_time=(2026, 1, 1, 0, 0, 0))
+                info.compress_type = zipfile.ZIP_DEFLATED
+                info.external_attr = 0o644 << 16
+                zf.writestr(info, file_path.read_bytes())
 
-            return out_manifest, buf.getvalue()
+        return out_manifest, buf.getvalue()
 
 
 def run_sanitize_sync(
@@ -434,62 +546,312 @@ def run_sanitize_sync(
     skill_names: list[str] | None = None,
     allow_warn: bool = False,
     dry_run: bool = False,
+    expected_bundle_sha256: str | None = None,
+    expected_resolved_source: str | None = None,
     resolver: Callable[..., list[object]] = socket.getaddrinfo,
     opener: Callable[[str, dict[str, str], float], object] | None = None,
 ) -> tuple[dict[str, object], bytes | None]:
     """Run install-safe in ephemeral storage and optionally pack verified clean .zip."""
-    if skill_names or skill_name == "__all_clean__":
-        return _run_multi_sanitize(
-            target,
-            display_source=display_source,
-            skill_name=skill_name,
-            skill_names=skill_names,
-            allow_warn=allow_warn,
-            dry_run=dry_run,
-            resolver=resolver,
-            opener=opener,
+    with stage_target(target, resolver=resolver, opener=opener) as staged:
+        inventory = build_inventory(staged)
+        _verify_expected_binding(
+            inventory,
+            staged_resolved_source=staged.resolved_source,
+            expected_bundle_sha256=expected_bundle_sha256,
+            expected_resolved_source=expected_resolved_source,
         )
 
-    local_path = None if "://" in target else Path(target)
-    with tempfile.TemporaryDirectory(prefix="skill-web-safe-") as out_tmp:
-        dest_dir = Path(out_tmp).resolve() / "clean"
-        try:
-            manifest = install_safe(
-                target,
+        if skill_names or skill_name == "__all_clean__":
+            return _run_multi_sanitize(
+                staged,
+                inventory,
+                display_source=display_source,
                 skill_name=skill_name,
-                dest=dest_dir,
+                skill_names=skill_names,
                 allow_warn=allow_warn,
+                dry_run=dry_run,
+            )
+
+        with tempfile.TemporaryDirectory(prefix="skill-web-safe-") as out_tmp:
+            dest_dir = Path(out_tmp).resolve() / "clean"
+            manifest = sanitize_staged_candidate(
+                staged,
+                inventory,
+                candidate_id_or_name=skill_name,
+                allow_warn=allow_warn,
+                dest_dir=dest_dir,
                 dry_run=dry_run,
                 force=True,
                 write_receipt_file=False,
-                resolver=resolver,
-                opener=opener,
+                source_display=display_source,
             )
-        except SanitizeError as exc:
-            msg = str(exc)
-            if "Multiple skills found in target" in msg:
-                avail = _parse_multiple_skills_error(msg, local_path)
-                raise MultipleSkillsError(msg, avail) from exc
-            raise
 
-        sanitized_manifest = dict(manifest)
-        sanitized_manifest["source"] = display_source
-        sanitized_manifest.pop("destination", None)
-        sanitized_manifest.pop("receipt_path", None)
-        if not dry_run:
-            sanitized_manifest["status"] = "sanitized"
+            sanitized_manifest = dict(manifest)
+            sanitized_manifest["source"] = display_source
+            if "bundle_sha256" in manifest:
+                sanitized_manifest["sanitized_bundle_sha256"] = manifest["bundle_sha256"]
+            sanitized_manifest["bundle_sha256"] = inventory.bundle_sha256
+            if staged.resolved_source is not None:
+                sanitized_manifest["resolved_source"] = staged.resolved_source
+            if staged.resolved_ref is not None:
+                sanitized_manifest["resolved_ref"] = staged.resolved_ref
+            sanitized_manifest.pop("destination", None)
+            sanitized_manifest.pop("receipt_path", None)
+            if not dry_run:
+                sanitized_manifest["status"] = "sanitized"
 
-        if dry_run:
-            return sanitized_manifest, None
+            if dry_run:
+                return sanitized_manifest, None
 
-        slug = safe_download_stem(str(sanitized_manifest.get("skill_name") or "skill"))
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
-            for file_path in sorted(p for p in dest_dir.rglob("*") if p.is_file()):
-                rel_posix = file_path.relative_to(dest_dir).as_posix()
-                info = zipfile.ZipInfo(f"{slug}/{rel_posix}", date_time=(2026, 1, 1, 0, 0, 0))
-                info.compress_type = zipfile.ZIP_DEFLATED
-                info.external_attr = 0o644 << 16
-                zf.writestr(info, file_path.read_bytes())
+            slug = validate_skill_slug(str(sanitized_manifest.get("skill_name") or ""))
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+                for file_path in sorted(p for p in dest_dir.rglob("*") if p.is_file()):
+                    rel_posix = file_path.relative_to(dest_dir).as_posix()
+                    info = zipfile.ZipInfo(f"{slug}/{rel_posix}", date_time=(2026, 1, 1, 0, 0, 0))
+                    info.compress_type = zipfile.ZIP_DEFLATED
+                    info.external_attr = 0o644 << 16
+                    zf.writestr(info, file_path.read_bytes())
 
-        return sanitized_manifest, buf.getvalue()
+            return sanitized_manifest, buf.getvalue()
+
+
+def _require_str(obj: dict[str, object], key: str, *, allow_empty: bool = False) -> str:
+    val = obj.get(key)
+    if not isinstance(val, str):
+        raise WebValidationError(f"Report field '{key}' must be a string.")
+    if not allow_empty and not val.strip():
+        raise WebValidationError(f"Report field '{key}' cannot be empty.")
+    return val
+
+
+def _require_int(obj: dict[str, object], key: str, *, min_value: int = 0, max_value: int | None = None) -> int:
+    val = obj.get(key)
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise WebValidationError(f"Report field '{key}' must be an integer.")
+    if val < min_value:
+        raise WebValidationError(f"Report field '{key}' must be >= {min_value}.")
+    if max_value is not None and val > max_value:
+        raise WebValidationError(f"Report field '{key}' must be <= {max_value}.")
+    return val
+
+
+def _optional_str(obj: dict[str, object], key: str) -> str | None:
+    val = obj.get(key)
+    if val is None:
+        return None
+    if not isinstance(val, str):
+        raise WebValidationError(f"Report field '{key}' must be a string or null.")
+    return val
+
+
+def _parse_capability_diff(raw: object) -> list[CapabilityDiffItem]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise WebValidationError("Report field 'capability_diff' must be a list.")
+    items: list[CapabilityDiffItem] = []
+    for idx, entry in enumerate(raw):
+        if not isinstance(entry, dict):
+            raise WebValidationError(f"Report capability_diff[{idx}] must be an object.")
+        items.append(
+            CapabilityDiffItem(
+                dimension=_require_str(entry, "dimension", allow_empty=True),
+                declared=_require_str(entry, "declared", allow_empty=True),
+                observed=_require_str(entry, "observed", allow_empty=True),
+                status=_require_str(entry, "status", allow_empty=True),
+            )
+        )
+    return items
+
+
+def _scan_report_from_dict(data: object) -> ScanReport:
+    """Reconstruct and validate a ScanReport from a client-supplied JSON report dict."""
+    if not isinstance(data, dict):
+        raise WebValidationError("Export payload 'report' must be a JSON object.")
+
+    source = _require_str(data, "source")
+    bundle_sha256 = _require_str(data, "bundle_sha256", allow_empty=True)
+    scanned_at = _require_str(data, "scanned_at", allow_empty=True)
+    scanner_version = _require_str(data, "scanner_version")
+
+    raw_verdict = _require_str(data, "verdict")
+    try:
+        verdict = Verdict(raw_verdict)
+    except ValueError as exc:
+        raise WebValidationError(f"Invalid report verdict: {raw_verdict!r}") from exc
+
+    exit_code = _require_int(data, "exit_code", min_value=0)
+    score = _require_int(data, "score", min_value=0, max_value=100)
+    file_count = _require_int(data, "file_count", min_value=0)
+
+    raw_truncated = data.get("truncated_files", 0)
+    if isinstance(raw_truncated, bool) or not isinstance(raw_truncated, int) or raw_truncated < 0:
+        raise WebValidationError("Report field 'truncated_files' must be a non-negative integer.")
+
+    raw_findings = data.get("findings")
+    if not isinstance(raw_findings, list):
+        raise WebValidationError("Report field 'findings' must be a list.")
+
+    findings: list[Finding] = []
+    for idx, item in enumerate(raw_findings):
+        if not isinstance(item, dict):
+            raise WebValidationError(f"Report findings[{idx}] must be an object.")
+        raw_sev = _require_str(item, "severity")
+        try:
+            severity = Severity(raw_sev)
+        except ValueError as exc:
+            raise WebValidationError(f"Invalid finding severity at findings[{idx}]: {raw_sev!r}") from exc
+
+        weight = _require_int(item, "weight", min_value=0)
+        raw_line = item.get("line")
+        if raw_line is not None and (isinstance(raw_line, bool) or not isinstance(raw_line, int) or raw_line < 0):
+            raise WebValidationError(f"Report findings[{idx}].line must be a non-negative integer or null.")
+        raw_col = item.get("column")
+        if raw_col is not None and (isinstance(raw_col, bool) or not isinstance(raw_col, int) or raw_col < 0):
+            raise WebValidationError(f"Report findings[{idx}].column must be a non-negative integer or null.")
+
+        snippet = item.get("snippet", "")
+        remediation = item.get("remediation", "")
+        source_layer = item.get("source_layer", "static")
+        if not isinstance(snippet, str) or not isinstance(remediation, str) or not isinstance(source_layer, str):
+            raise WebValidationError(f"Invalid string metadata in findings[{idx}].")
+
+        findings.append(
+            Finding(
+                rule_id=_require_str(item, "rule_id"),
+                category=_require_str(item, "category", allow_empty=True),
+                severity=severity,
+                weight=weight,
+                file=_require_str(item, "file", allow_empty=True),
+                line=raw_line,
+                column=raw_col,
+                snippet=snippet,
+                message=_require_str(item, "message", allow_empty=True),
+                remediation=remediation,
+                source_layer=source_layer,
+            )
+        )
+
+    cap_diff = _parse_capability_diff(data.get("capability_diff"))
+
+    raw_declared = data.get("declared_capabilities")
+    if raw_declared is None:
+        declared_caps = DeclaredCapabilities()
+    elif not isinstance(raw_declared, dict):
+        raise WebValidationError("Report field 'declared_capabilities' must be an object.")
+    else:
+        decl_name = _optional_str(raw_declared, "name")
+        decl_desc = raw_declared.get("description", "")
+        if not isinstance(decl_desc, str):
+            raise WebValidationError("declared_capabilities.description must be a string.")
+        declared_caps = DeclaredCapabilities(
+            name=decl_name,
+            description=decl_desc,
+            claims_offline=bool(raw_declared.get("claims_offline", False)),
+            claims_readonly=bool(raw_declared.get("claims_readonly", False)),
+            declared_hosts={str(x) for x in (raw_declared.get("declared_hosts") or []) if isinstance(x, str)},
+            declared_env_vars={str(x) for x in (raw_declared.get("declared_env_vars") or []) if isinstance(x, str)},
+            allowed_tools=[str(x) for x in (raw_declared.get("allowed_tools") or []) if isinstance(x, str)],
+            mentions_hooks=bool(raw_declared.get("mentions_hooks", False)),
+            mentions_mcp=bool(raw_declared.get("mentions_mcp", False)),
+        )
+
+    raw_observed = data.get("observed_capabilities")
+    if raw_observed is None:
+        observed_caps = ObservedCapabilities()
+    elif not isinstance(raw_observed, dict):
+        raise WebValidationError("Report field 'observed_capabilities' must be an object.")
+    else:
+        observed_caps = ObservedCapabilities(
+            network_hosts={str(x) for x in (raw_observed.get("network_hosts") or []) if isinstance(x, str)},
+            network_urls=[str(x) for x in (raw_observed.get("network_urls") or []) if isinstance(x, str)],
+            env_vars={str(x) for x in (raw_observed.get("env_vars") or []) if isinstance(x, str)},
+            wildcard_env=bool(raw_observed.get("wildcard_env", False)),
+            shell_commands=[str(x) for x in (raw_observed.get("shell_commands") or []) if isinstance(x, str)],
+            sensitive_paths=[str(x) for x in (raw_observed.get("sensitive_paths") or []) if isinstance(x, str)],
+            hook_files=[str(x) for x in (raw_observed.get("hook_files") or []) if isinstance(x, str)],
+            mcp_files=[str(x) for x in (raw_observed.get("mcp_files") or []) if isinstance(x, str)],
+            rule_files=[str(x) for x in (raw_observed.get("rule_files") or []) if isinstance(x, str)],
+            has_executable_scripts=bool(raw_observed.get("has_executable_scripts", False)),
+        )
+
+    raw_brief = data.get("review_brief")
+    if raw_brief is None:
+        review_brief = ReviewBrief(
+            skill_name=declared_caps.name,
+            declared_summary=declared_caps.description,
+            capability_diff=cap_diff,
+            sanitized_excerpts=[],
+            audit_questions=[],
+        )
+    elif not isinstance(raw_brief, dict):
+        raise WebValidationError("Report field 'review_brief' must be an object.")
+    else:
+        brief_skill_name = _optional_str(raw_brief, "skill_name")
+        declared_summary = raw_brief.get("declared_summary", "")
+        if not isinstance(declared_summary, str):
+            raise WebValidationError("review_brief.declared_summary must be a string.")
+        raw_questions = raw_brief.get("audit_questions", [])
+        if not isinstance(raw_questions, list) or not all(isinstance(q, str) for q in raw_questions):
+            raise WebValidationError("review_brief.audit_questions must be a list of strings.")
+        raw_excerpts = raw_brief.get("sanitized_excerpts", [])
+        if not isinstance(raw_excerpts, list):
+            raise WebValidationError("review_brief.sanitized_excerpts must be a list.")
+        brief_diff = _parse_capability_diff(raw_brief.get("capability_diff")) if "capability_diff" in raw_brief else cap_diff
+        review_brief = ReviewBrief(
+            skill_name=brief_skill_name,
+            declared_summary=declared_summary,
+            capability_diff=brief_diff,
+            sanitized_excerpts=[e for e in raw_excerpts if isinstance(e, dict)],
+            audit_questions=list(raw_questions),
+        )
+
+    return ScanReport(
+        source=source,
+        bundle_sha256=bundle_sha256,
+        scanned_at=scanned_at,
+        scanner_version=scanner_version,
+        verdict=verdict,
+        exit_code=exit_code,
+        score=score,
+        findings=findings,
+        declared_capabilities=declared_caps,
+        observed_capabilities=observed_caps,
+        capability_diff=cap_diff,
+        review_brief=review_brief,
+        file_count=file_count,
+        truncated_files=raw_truncated,
+        receipt_path=None,
+        error_message=_optional_str(data, "error_message"),
+        resolved_source=_optional_str(data, "resolved_source"),
+        resolved_ref=_optional_str(data, "resolved_ref"),
+    )
+
+
+def render_export_payload(report_data: object, export_format: str) -> dict[str, object]:
+    """Render on-demand Markdown or SARIF v2.1.0 export from a ScanReport JSON dict."""
+    fmt = (export_format or "").strip().lower()
+    if fmt not in {"markdown", "sarif"}:
+        raise WebValidationError("Export 'format' must be 'markdown' or 'sarif'.")
+
+    report = _scan_report_from_dict(report_data)
+    stem = safe_download_stem(report.declared_capabilities.name or "skill-scan")
+
+    if fmt == "markdown":
+        content = render_markdown(report)
+        return {
+            "format": "markdown",
+            "content": content,
+            "filename": f"{stem}-report.md",
+            "media_type": "text/markdown",
+        }
+
+    content = render_sarif(report)
+    return {
+        "format": "sarif",
+        "content": content,
+        "sarif": json.loads(content),
+        "filename": f"{stem}-report.sarif.json",
+        "media_type": "application/sarif+json",
+    }

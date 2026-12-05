@@ -17,8 +17,10 @@ from skill_scanner.intake import IntakeError, validate_remote_url
 
 VERCEL_MAX_UPLOAD_BYTES = 4 * 1024 * 1024  # Safely below Vercel's 4.5 MB request cap
 LOCAL_MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # Matches CLI intake cap
+UPLOAD_MULTIPART_OVERHEAD_BYTES = 256 * 1024
 MAX_UPLOAD_FILES = 500
 MAX_URL_LENGTH = 2048
+MAX_CONCURRENT_SCANS = 8
 SCAN_TIMEOUT_SECONDS = 20.0
 DEFAULT_RATE_LIMIT_RPM = 30
 
@@ -60,6 +62,14 @@ class RateLimitError(Exception):
         self.retry_after = max(1, retry_after)
 
 
+class ConcurrencyLimitError(Exception):
+    """Active scan worker pool is saturated (HTTP 503)."""
+
+    def __init__(self, message: str, *, retry_after: int = 2) -> None:
+        super().__init__(message)
+        self.retry_after = max(1, retry_after)
+
+
 def is_vercel_env() -> bool:
     """Return True when executing inside Vercel serverless runtime."""
     return bool(os.environ.get("VERCEL"))
@@ -85,6 +95,17 @@ def get_rate_limit_rpm() -> int:
         except ValueError:
             pass
     return DEFAULT_RATE_LIMIT_RPM
+
+
+def get_max_concurrent_scans() -> int:
+    """Return configured concurrent scan/sanitize worker ceiling."""
+    raw = os.environ.get("SKILL_SCANNER_MAX_CONCURRENT_SCANS", "").strip()
+    if raw:
+        try:
+            return max(1, int(raw))
+        except ValueError:
+            pass
+    return MAX_CONCURRENT_SCANS
 
 
 def validate_web_url(
@@ -206,3 +227,48 @@ class SlidingWindowRateLimiter:
 
             bucket.append(current)
             return True, 0
+
+
+class ScanConcurrencyLimiter:
+    """Thread-safe bounded concurrency gate for active scan/sanitize workers."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._active = 0
+
+    @property
+    def active_count(self) -> int:
+        with self._lock:
+            return self._active
+
+    def reset(self) -> None:
+        """Reset active worker counter (used by tests)."""
+        with self._lock:
+            self._active = 0
+
+    def check_capacity(self) -> None:
+        """Fail fast with ConcurrencyLimitError if the worker pool is saturated."""
+        with self._lock:
+            limit = get_max_concurrent_scans()
+            if self._active >= limit:
+                raise ConcurrencyLimitError(
+                    "Scanner is busy handling maximum concurrent requests. Retry shortly.",
+                    retry_after=2,
+                )
+
+    def try_acquire(self) -> None:
+        """Non-blocking slot acquisition; raises ConcurrencyLimitError when full."""
+        with self._lock:
+            limit = get_max_concurrent_scans()
+            if self._active >= limit:
+                raise ConcurrencyLimitError(
+                    "Scanner is busy handling maximum concurrent requests. Retry shortly.",
+                    retry_after=2,
+                )
+            self._active += 1
+
+    def release(self) -> None:
+        """Release an acquired worker slot."""
+        with self._lock:
+            if self._active > 0:
+                self._active -= 1
