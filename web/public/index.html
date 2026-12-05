@@ -15,7 +15,7 @@
   <meta name="twitter:title" content="skill-scanner | Scan AI agent skills safely">
   <meta name="twitter:description" content="Audit agent skills for prompt injection, hidden Unicode, hooks, and unsafe scripts, then download a verified clean .zip.">
   <link rel="icon" href="/skill-scanner/favicon.svg?v=2" type="image/svg+xml">
-  <link rel="stylesheet" href="/skill-scanner/styles.css?v=6">
+  <link rel="stylesheet" href="/skill-scanner/styles.css?v=7">
   <script src="/skill-scanner/app.js?v=6" defer></script>
 </head>
 <body>
@@ -418,23 +418,33 @@
         <h2 id="how-heading" class="how-title">How quarantine scanning works</h2>
         <p class="how-sub">Built for agent workflows (Claude Code, Codex CLI, Cursor, Antigravity, Gemini CLI) where reading one untrusted file can steer tool calls.</p>
       </div>
-      <div class="how-grid">
-        <article class="how-card">
-          <span class="how-step mono-text">01 · ISOLATE</span>
-          <h3>Unpack without executing</h3>
+      <figure class="how-visual-frame">
+        <img class="how-diagram how-diagram-light" src="/skill-scanner/assets/pipeline-light.svg?v=1" alt="Quarantine scanning pipeline: untrusted repo or folder passes through in-memory static checks into a verified clean zip" width="1000" height="220">
+        <img class="how-diagram how-diagram-dark" src="/skill-scanner/assets/pipeline-dark.svg?v=1" alt="Quarantine scanning pipeline: untrusted repo or folder passes through in-memory static checks into a verified clean zip" width="1000" height="220">
+      </figure>
+      <ol class="how-rail">
+        <li class="how-step-item">
+          <div class="how-step-head">
+            <span class="how-step-num mono-text" aria-hidden="true">1</span>
+            <h3>Isolate &amp; unpack</h3>
+          </div>
           <p>Remote repos and archives extract in memory with symlink, path-traversal, and SSRF guards. Installers and git hooks never run.</p>
-        </article>
-        <article class="how-card">
-          <span class="how-step mono-text">02 · INSPECT</span>
-          <h3>Catch hidden tricks and drift</h3>
+        </li>
+        <li class="how-step-item">
+          <div class="how-step-head">
+            <span class="how-step-num mono-text" aria-hidden="true">2</span>
+            <h3>Inspect every surface</h3>
+          </div>
           <p>Checks Python ASTs, shell commands, .mcp.json servers, hooks.json runners, hidden Unicode tags, and mismatches between SKILL.md claims and code.</p>
-        </article>
-        <article class="how-card">
-          <span class="how-step mono-text">03 · CLEAN &amp; EXPORT</span>
-          <h3>Keep only verified skills</h3>
-          <p>Strips unsafe repo hooks, rules files, binaries, and smuggling bytes, then re-scans every kept file before building your .zip.</p>
-        </article>
-      </div>
+        </li>
+        <li class="how-step-item">
+          <div class="how-step-head">
+            <span class="how-step-num mono-text" aria-hidden="true">3</span>
+            <h3>Strip &amp; re-verify</h3>
+          </div>
+          <p>Strips unsafe repo hooks, rules files, binaries, and smuggling bytes, then re-scans every kept file before building your clean .zip.</p>
+        </li>
+      </ol>
       <div class="closing-cta-bar">
         <div class="closing-cta-copy">
           <h3>Ready to inspect a third-party skill?</h3>

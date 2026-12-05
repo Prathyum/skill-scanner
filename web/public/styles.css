@@ -208,11 +208,13 @@ body {
   display: block;
 }
 
-[data-theme="light"] .brand-logo-dark {
+[data-theme="light"] .brand-logo-dark,
+[data-theme="light"] .how-diagram-dark {
   display: none;
 }
 
-[data-theme="dark"] .brand-logo-light {
+[data-theme="dark"] .brand-logo-light,
+[data-theme="dark"] .how-diagram-light {
   display: none;
 }
 
@@ -2054,34 +2056,74 @@ select {
   line-height: 1.5;
 }
 
-.how-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 1rem;
-}
-
-.how-card {
-  padding: 1.15rem 1.2rem;
+.how-visual-frame {
+  margin: 0 0 1.4rem;
+  padding: 1.1rem 1.2rem;
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   background: var(--bg-subtle);
+  overflow: hidden;
 }
 
-.how-step {
-  display: inline-block;
-  font-size: 0.72rem;
+.how-diagram {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.how-rail {
+  list-style: none;
+  margin: 0 0 1.35rem;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1.25rem 1.5rem;
+}
+
+.how-step-item {
+  position: relative;
+}
+
+.how-step-item:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: 14px;
+  left: 36px;
+  right: calc(-1.5rem + 8px);
+  height: 1px;
+  background: var(--border-strong);
+}
+
+.how-step-num {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: 1.5px solid var(--border-strong);
+  background: var(--bg);
+  font-size: 0.78rem;
   font-weight: 700;
-  color: var(--ink-tertiary);
-  margin-bottom: 0.45rem;
+  color: var(--ink);
+  margin-bottom: 0.65rem;
 }
 
-.how-card h3 {
+.how-step-item:last-child .how-step-num {
+  border-color: var(--pass-border);
+  background: var(--pass-bg);
+  color: var(--pass);
+}
+
+.how-step-head h3 {
   margin: 0 0 0.35rem;
   font-size: 0.98rem;
   font-weight: 650;
 }
 
-.how-card p {
+.how-step-item p {
   margin: 0;
   font-size: 0.86rem;
   line-height: 1.55;
@@ -2158,9 +2200,34 @@ select {
   text-decoration: underline;
 }
 
-@media (max-width: 960px) {
-  .how-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+@media (max-width: 760px) {
+  .how-visual-frame {
+    padding: 0.75rem 0.65rem;
+  }
+
+  .how-rail {
+    grid-template-columns: 1fr;
+    gap: 1.1rem;
+  }
+
+  .how-step-item {
+    padding-left: 2.35rem;
+  }
+
+  .how-step-num {
+    position: absolute;
+    left: 0;
+    top: 0.05rem;
+    margin-bottom: 0;
+  }
+
+  .how-step-item:not(:last-child)::after {
+    top: 34px;
+    left: 13.5px;
+    right: auto;
+    bottom: -0.75rem;
+    width: 1px;
+    height: auto;
   }
 }
 
@@ -2242,7 +2309,6 @@ select {
     right: 0;
   }
 
-  .how-grid,
   .demo-cards {
     grid-template-columns: 1fr;
   }
