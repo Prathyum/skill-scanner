@@ -2322,6 +2322,7 @@ select {
   font-size: 1rem;
   font-weight: 650;
   color: var(--ink);
+  text-wrap: balance;
 }
 
 .mode-split-sub {
