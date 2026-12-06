@@ -15,7 +15,7 @@
   <meta name="twitter:title" content="skill-scanner | Inspect AI agent skills before they run">
   <meta name="twitter:description" content="Audit agent skills for prompt injection, hidden Unicode, hooks, and unsafe scripts, then download a verified clean .zip.">
   <link rel="icon" href="/skill-scanner/favicon.svg?v=2" type="image/svg+xml">
-  <link rel="stylesheet" href="/skill-scanner/styles.css?v=12">
+  <link rel="stylesheet" href="/skill-scanner/styles.css?v=13">
   <script src="/skill-scanner/app.js?v=14" defer></script>
 </head>
 <body>
@@ -351,6 +351,11 @@
           </div>
         </div>
 
+        <p class="cli-handoff-note">
+          Installing skills often? The CLI installs directly with <code>install-safe</code> and auto-scans changes on <code>PreToolUse</code>.
+          <a href="https://github.com/Prathyum/skill-scanner#quick-start-cli" target="_blank" rel="noopener noreferrer">Get the CLI &amp; hook</a>
+        </p>
+
         <div class="alert-banner is-hidden" id="sanitize-alert" role="alert" aria-live="polite">
           <strong class="alert-title" id="sanitize-alert-title">Sanitize notice</strong>
           <p class="alert-body" id="sanitize-alert-body"></p>
@@ -461,14 +466,30 @@
           <p>Strips hooks, rules, binaries, and hidden bytes, then re-scans the kept files before building your .zip.</p>
         </li>
       </ol>
-      <div class="closing-cta-bar">
-        <div class="closing-cta-copy">
-          <h3>Ready to scan a skill?</h3>
-          <p>Paste a GitHub URL or drop a folder above.</p>
+      <div class="mode-split-card" aria-label="Browser scanner vs. CLI capabilities">
+        <div class="mode-split-col">
+          <h3>In the browser</h3>
+          <p class="mode-split-sub">Check a skill once with zero setup.</p>
+          <ul class="mode-split-list">
+            <li>Static security audit and capability diff</li>
+            <li>Clean and download a verified <code>.zip</code> (up to 4 MB uploads)</li>
+            <li>Nothing installed on your machine</li>
+          </ul>
+          <div class="mode-split-action">
+            <a class="btn btn-secondary" href="#intake-card">Scan a skill above</a>
+          </div>
         </div>
-        <div class="closing-cta-actions">
-          <a class="btn btn-primary" href="#intake-card">Scan a skill above</a>
-          <a class="btn btn-secondary" href="https://github.com/Prathyum/skill-scanner" target="_blank" rel="noopener noreferrer">Run CLI locally</a>
+        <div class="mode-split-col">
+          <h3>On your machine (CLI)</h3>
+          <p class="mode-split-sub">Protect every skill your agent touches.</p>
+          <ul class="mode-split-list">
+            <li>Direct <code>install-safe</code> for one skill or <code>--all</code></li>
+            <li>7-day SHA-256 receipts on disk</li>
+            <li><code>PreToolUse</code> hook auto-scans unscanned, modified, or expired skills</li>
+          </ul>
+          <div class="mode-split-action">
+            <a class="btn btn-primary" href="https://github.com/Prathyum/skill-scanner#quick-start-cli" target="_blank" rel="noopener noreferrer">Get the CLI &amp; hook</a>
+          </div>
         </div>
       </div>
     </section>

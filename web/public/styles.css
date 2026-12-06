@@ -1928,6 +1928,41 @@ select {
   flex-wrap: wrap;
 }
 
+.cli-handoff-note {
+  margin: 0.7rem 0 0;
+  font-size: 0.81rem;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+}
+
+.cli-handoff-note code,
+.mode-split-list code {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  padding: 0.08rem 0.3rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-muted);
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.cli-handoff-note a {
+  color: var(--link);
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.cli-handoff-note a:hover {
+  text-decoration: underline;
+}
+
+.cli-handoff-note a:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+
 .sanitize-result {
   margin-top: 0.35rem;
   padding-top: 1rem;
@@ -2258,41 +2293,73 @@ select {
   color: var(--ink-secondary);
 }
 
-.closing-cta-bar {
+.mode-split-card {
   margin-top: 1.25rem;
-  padding: 1.15rem 1.3rem;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-lg);
   background: var(--bg);
   box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
-[data-theme="dark"] .closing-cta-bar {
+[data-theme="dark"] .mode-split-card {
   box-shadow: 0 2px 14px rgba(0, 0, 0, 0.28);
 }
 
-.closing-cta-copy h3 {
+.mode-split-col {
+  padding: 1.2rem 1.35rem;
+  display: flex;
+  flex-direction: column;
+}
+
+.mode-split-col + .mode-split-col {
+  border-left: 1px solid var(--border);
+}
+
+.mode-split-col h3 {
   margin: 0 0 0.2rem;
   font-size: 1rem;
   font-weight: 650;
+  color: var(--ink);
 }
 
-.closing-cta-copy p {
-  margin: 0;
-  font-size: 0.86rem;
+.mode-split-sub {
+  margin: 0 0 0.75rem;
+  font-size: 0.85rem;
   color: var(--ink-secondary);
 }
 
-.closing-cta-actions {
+.mode-split-list {
+  margin: 0 0 1rem;
+  padding-left: 1.1rem;
+  font-size: 0.84rem;
+  line-height: 1.55;
+  color: var(--ink-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.mode-split-action {
+  margin-top: auto;
   display: flex;
   align-items: center;
-  gap: 0.55rem;
-  flex-wrap: wrap;
+}
+
+@media (max-width: 720px) {
+  .mode-split-card {
+    grid-template-columns: 1fr;
+  }
+
+  .mode-split-col {
+    padding: 1.05rem 1.1rem;
+  }
+
+  .mode-split-col + .mode-split-col {
+    border-left: none;
+    border-top: 1px solid var(--border);
+  }
 }
 
 .site-footer {

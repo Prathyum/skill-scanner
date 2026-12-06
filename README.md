@@ -25,6 +25,13 @@ Agent skills (`SKILL.md`, `scripts/`, `hooks.json`, `.mcp.json`, plugins) inheri
 uvx --from git+https://github.com/Prathyum/skill-scanner skill-scan scan https://github.com/owner/repo
 ```
 
+| Capability | Web app (`prathyum.com/skill-scanner`) | CLI (`skill-scan`) |
+| --- | --- | --- |
+| One-off URL, folder, or archive scan | Yes (up to 4 MB upload) | Yes (up to 15 MB) |
+| Selective clean `.zip` export & reports | Yes | Yes |
+| Direct `install-safe` (single or `--all`) | No | Yes |
+| 7-day SHA-256 receipts & `PreToolUse` auto-scan hook | No | Yes |
+
 ## Try it online at prathyum.com/skill-scanner
 
 Paste any public GitHub skill URL or drop a local folder at **[prathyum.com/skill-scanner](https://prathyum.com/skill-scanner)** to inspect it in seconds:
