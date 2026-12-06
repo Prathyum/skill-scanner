@@ -339,8 +339,11 @@
 
   function applyTheme(theme) {
     const normalized = theme === "dark" ? "dark" : "light";
+    const nextLabel = normalized === "dark" ? "Switch to light theme" : "Switch to dark theme";
     document.documentElement.setAttribute("data-theme", normalized);
-    els.themeToggle.textContent = normalized === "dark" ? "Light theme" : "Dark theme";
+    els.themeToggle.textContent = normalized === "dark" ? "☀️" : "🌙";
+    els.themeToggle.setAttribute("aria-label", nextLabel);
+    els.themeToggle.setAttribute("title", nextLabel);
     els.themeToggle.setAttribute("aria-pressed", normalized === "dark" ? "true" : "false");
     try {
       localStorage.setItem(THEME_STORAGE_KEY, normalized);
